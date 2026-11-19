@@ -25,7 +25,16 @@ SELECT parent.rolname AS granted_role, m.admin_option
 SELECT c.relname,pg_get_userbyid(c.relowner) AS owner,c.relacl
   FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
   WHERE n.nspname='public' AND c.relname IN
-    ('sf_wallet_ledger','sf_admin_audit_logs','sf_api_request_limits');
+    ('sf_wallet_ledger','sf_admin_audit_logs','sf_api_request_limits','sf_wallet_reservation_totals');
+SELECT p.oid::regprocedure AS routine,pg_get_userbyid(p.proowner) AS owner,
+  p.prosecdef,p.proconfig,has_function_privilege(:'app_role',p.oid,'EXECUTE') AS app_can_execute
+  FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.oid IN (
+    to_regprocedure('public.sf_wallet_reservation_total_apply(uuid,bigint,bigint)'),
+    to_regprocedure('public.sf_wallet_payment_reservation_total_guard()'),
+    to_regprocedure('public.sf_payout_reservation_total_guard()'),
+    to_regprocedure('public.sf_wallet_reservation_total_floor()')
+  );
 SELECT c.conrelid::regclass AS tbl,c.conname,c.convalidated,pg_get_constraintdef(c.oid) AS definition
   FROM pg_constraint c WHERE c.conrelid IN
     ('public.sf_wallets'::regclass,'public.sf_transactions'::regclass,

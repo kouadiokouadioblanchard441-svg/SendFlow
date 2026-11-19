@@ -152,7 +152,14 @@ try {
     for (const tbl of ["sf_wallet_ledger", "sf_admin_audit_logs"]) {
       await denied(app, `UPDATE ${tbl} SET reason='tampered'`);
       await denied(app, `DELETE FROM ${tbl}`);
-      await denied(app, `TRUNCATE ${tbl}`);
+      assert.equal(
+        (await app.query("SELECT has_table_privilege(current_user,$1,'TRUNCATE') AS allowed", [tbl])).rows[0].allowed,
+        false,
+      );
+      await assert.rejects(
+        app.query(`TRUNCATE ${tbl}`),
+        (error) => error.code === "42501" || (tbl === "sf_wallet_ledger" && error.code === "0A000"),
+      );
       assert.deepEqual((await owner.query(`SELECT * FROM ${tbl}`)).rows, baseline[tbl]);
     }
   });
@@ -168,7 +175,9 @@ try {
     for (const tbl of ["sf_wallet_ledger", "sf_admin_audit_logs"]) {
       await denied(owner, `UPDATE ${tbl} SET reason='tampered'`, "23514");
       await denied(owner, `DELETE FROM ${tbl}`, "23514");
-      await denied(owner, `TRUNCATE ${tbl}`, "23514");
+      await denied(owner, tbl === "sf_wallet_ledger"
+        ? "TRUNCATE sf_wallet_ledger CASCADE"
+        : `TRUNCATE ${tbl}`, "23514");
     }
   });
   await check("disabled or altered trigger/function is detected without destructive probes", async () => {

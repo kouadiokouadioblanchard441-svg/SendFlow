@@ -472,7 +472,7 @@ test("payout reservations serialize against one SendFlow wallet and cannot excee
     WHERE merchant_user_id=$1`, [merchantUserId]);
 
   async function reserve(requestId) {
-    const client = await owner.connect();
+    const client = await pool.connect();
     try {
       await client.query("BEGIN");
       await client.query(`UPDATE sf_payout_requests
@@ -625,8 +625,8 @@ test("successful legacy customer sign-in upgrades the stored password hash to Ar
   const email = `legacy-password-${userId}@example.invalid`;
   const password = randomBytes(24).toString("base64url");
   const legacyHash = await runtime.hashCustomerSecret(password);
-  await owner.query(`INSERT INTO sf_users(id,status,email_encrypted,email_lookup_hash)
-    VALUES($1,'active',$2,$3)`,
+  await owner.query(`INSERT INTO sf_users(id,status,email_encrypted,email_lookup_hash,last_login_completed_at)
+    VALUES($1,'active',$2,$3,now())`,
   [userId, runtime.encryptSensitiveData(email, "user-email"),
     runtime.createSensitiveDataLookupIndex(email, "user-email")]);
   await owner.query(`INSERT INTO sf_customer_credentials

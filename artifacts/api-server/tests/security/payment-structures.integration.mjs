@@ -99,16 +99,17 @@ async function postLedger(client, p, direction, amount) {
   return { entry, after };
 }
 
-test("the payout-aware reservation guard is detected as schema drift and never replayed", async () => {
+test("the installed payment schema is recognized and never replayed", async () => {
   const client = await owner.connect();
   try {
     const plan = await planPaymentStructures(client);
-    assert.equal(plan.alreadyApplied, false);
-    assert.deepEqual(plan.conflicts, ["EXISTING_PAYMENT_SCHEMA_DRIFT"]);
-    await assert.rejects(applyPaymentStructures(client, plan.fingerprint), {
-      code: "EXISTING_PAYMENT_SCHEMA_DRIFT",
+    assert.equal(plan.alreadyApplied, true);
+    assert.deepEqual(plan.conflicts, []);
+    assert.deepEqual(await applyPaymentStructures(client, plan.fingerprint), {
+      applied: false,
+      alreadyApplied: true,
     });
-    assert.deepEqual((await planPaymentStructures(client)).conflicts, ["EXISTING_PAYMENT_SCHEMA_DRIFT"]);
+    assert.deepEqual((await planPaymentStructures(client)).conflicts, []);
     const catalog = await paymentStructureCatalog(client);
     assert.equal(catalog.relations.length, 5);
     assert.equal(catalog.relations.some((r) => r.public_access), false);
@@ -125,7 +126,8 @@ test("stale migration plans fail without touching the database", async () => {
     await assert.rejects(applyPaymentStructures(client, "0".repeat(64)), { code: "STALE_PAYMENT_MIGRATION_PLAN" });
     const after = await planPaymentStructures(client);
     assert.equal(after.fingerprint, before.fingerprint);
-    assert.deepEqual(after.conflicts, ["EXISTING_PAYMENT_SCHEMA_DRIFT"]);
+    assert.equal(after.alreadyApplied, true);
+    assert.deepEqual(after.conflicts, []);
   } finally { client.release(); }
 });
 
@@ -204,6 +206,54 @@ test("encrypted references and their hashes must always be present together", as
   await denied(app.query("UPDATE sf_payment_attempts SET provider_reference_hash=$2 WHERE id=$1", [leg.id, hash()]));
   await denied(app.query("UPDATE sf_payment_attempts SET provider_reference=$2 WHERE id=$1",
     [leg.id, encryptSensitiveData("fixture-reference", "provider-reference")]));
+});
+
+test("reservation triggers retain private table access without granting direct runtime execution", async () => {
+  const privileges = (await app.query(`SELECT
+    has_table_privilege(current_user, 'public.sf_wallet_reservation_totals', 'SELECT') AS can_read_totals,
+    has_function_privilege(current_user,
+      'public.sf_wallet_reservation_total_apply(uuid,bigint,bigint)', 'EXECUTE') AS can_apply_total,
+    has_function_privilege(current_user,
+      'public.sf_wallet_payment_reservation_total_guard()', 'EXECUTE') AS can_run_payment_guard,
+    has_function_privilege(current_user,
+      'public.sf_payout_reservation_total_guard()', 'EXECUTE') AS can_run_payout_guard,
+    has_function_privilege(current_user,
+      'public.sf_wallet_reservation_total_floor()', 'EXECUTE') AS can_run_wallet_guard`)).rows[0];
+  assert.deepEqual(privileges, {
+    can_read_totals: false,
+    can_apply_total: false,
+    can_run_payment_guard: false,
+    can_run_payout_guard: false,
+    can_run_wallet_guard: false,
+  });
+  const guards = (await owner.query(`SELECT proname, prosecdef, proconfig
+    FROM pg_proc WHERE oid IN (
+      to_regprocedure('public.sf_wallet_payment_reservation_total_guard()'),
+      to_regprocedure('public.sf_payout_reservation_total_guard()'),
+      to_regprocedure('public.sf_wallet_reservation_total_floor()')
+    ) ORDER BY proname`)).rows;
+  assert.equal(guards.length, 3);
+  for (const guard of guards) {
+    assert.equal(guard.prosecdef, true);
+    assert.ok(guard.proconfig?.includes("search_path=pg_catalog, public"));
+  }
+
+  const account = await customer(100);
+  const payment = await intent({ kind: "international", amount: 80, fee: 0, account });
+  await reserve(payment);
+  const totals = await owner.query(
+    "SELECT reserved_minor FROM sf_wallet_reservation_totals WHERE wallet_id=$1",
+    [account.wallet.id],
+  );
+  assert.equal(Number(totals.rows[0].reserved_minor), 80);
+  await assert.rejects(
+    app.query("SELECT public.sf_wallet_reservation_total_apply($1, 0, 100)", [account.wallet.id]),
+    (error) => error.code === "42501",
+  );
+  await assert.rejects(
+    app.query("UPDATE sf_wallets SET balance_minor=79 WHERE id=$1", [account.wallet.id]),
+    (error) => error.code === "23514",
+  );
 });
 
 test("releasing a prepared payout hold prevents dispatch even before the intent is cancelled", async () => {

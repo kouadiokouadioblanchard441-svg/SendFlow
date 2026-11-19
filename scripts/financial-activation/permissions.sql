@@ -24,9 +24,28 @@ SELECT set_config('sendflow.activation_role', :'app_role', true) AS role_setting
 -- The impact on other logins must be approved and rehearsed beforehand.
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM :"app_role";
--- These existing SECURITY DEFINER trigger guards need no caller EXECUTE at
--- firing time. Remove direct invocation privileges, NOT the guards themselves.
+-- Trigger-only SECURITY DEFINER guards need no caller EXECUTE while firing.
+-- Remove direct invocation privileges, not the guards themselves.
 -- Every other accessible elevated routine remains a blocking finding.
+SELECT format('REVOKE ALL PRIVILEGES ON TABLE %s FROM PUBLIC, %I',
+  c.oid::regclass, :'app_role')
+  FROM pg_class c
+  WHERE c.oid=to_regclass('public.sf_wallet_reservation_totals') \gexec
+SELECT format('REVOKE %s (%I) ON TABLE %s FROM PUBLIC, %I',
+  privilege, a.attname, a.attrelid::regclass, :'app_role')
+  FROM pg_attribute a
+  CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('REFERENCES')) AS p(privilege)
+  WHERE a.attrelid=to_regclass('public.sf_wallet_reservation_totals')
+    AND a.attnum>0 AND NOT a.attisdropped \gexec
+SELECT format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, %I',
+  p.oid::regprocedure, :'app_role')
+  FROM pg_proc p
+  WHERE p.oid IN (
+    to_regprocedure('public.sf_wallet_reservation_total_apply(uuid,bigint,bigint)'),
+    to_regprocedure('public.sf_wallet_payment_reservation_total_guard()'),
+    to_regprocedure('public.sf_payout_reservation_total_guard()'),
+    to_regprocedure('public.sf_wallet_reservation_total_floor()')
+  ) \gexec
 SELECT format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',p.oid::regprocedure,:'app_role')
   FROM pg_proc p WHERE p.oid IN (
     to_regprocedure('public.sf_guard_preview_password()'),

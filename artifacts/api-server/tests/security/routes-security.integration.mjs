@@ -139,8 +139,8 @@ before(async () => {
     "INSERT INTO sf_users(id,status,display_name) VALUES('audit-webhook-owner','active','Webhook owner')",
   );
   await owner.query(
-    `INSERT INTO sf_users(id,status,email_encrypted,email_lookup_hash)
-    VALUES($1,'active',$2,$3)`,
+    `INSERT INTO sf_users(id,status,email_encrypted,email_lookup_hash,last_login_completed_at)
+    VALUES($1,'active',$2,$3,now())`,
     [
       blockedAccountId,
       encryptSensitiveData(blockedAccountEmail, "user-email"),

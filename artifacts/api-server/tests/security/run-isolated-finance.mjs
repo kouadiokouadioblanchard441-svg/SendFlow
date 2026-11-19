@@ -350,6 +350,10 @@ try {
     "lib/db/migrations/2026-11-09-wallet-reservation-totals.sql"), "utf8");
   await owner.query(reservationTotalsMigration);
   await owner.query(reservationTotalsMigration);
+  const reservationTriggerPrivilegesMigration = readFileSync(join(root,
+    "lib/db/migrations/2026-11-19-wallet-reservation-trigger-privileges.sql"), "utf8");
+  await owner.query(reservationTriggerPrivilegesMigration);
+  await owner.query(reservationTriggerPrivilegesMigration);
   await owner.query(`CREATE ROLE sf_fixture_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
     GRANT USAGE ON SCHEMA public TO sf_fixture_app;
     GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO sf_fixture_app`);
@@ -463,7 +467,10 @@ try {
       ...baseEnv, NODE_PATH: join(apiDir, "node_modules"),
       NODE_ENV: customerAuthEmailOnly ? "production" : "development",
       SENDFLOW_DATABASE_TARGET: customerAuthEmailOnly ? "production" : "development",
-      DATABASE_URL: databaseUrl.toString(), SENDFLOW_ISOLATED_RUNTIME: runtime,
+      ...(customerAuthEmailOnly
+        ? { SUPABASE_DATABASE_URL: databaseUrl.toString() }
+        : { DATABASE_URL: databaseUrl.toString() }),
+      SENDFLOW_ISOLATED_RUNTIME: runtime,
       DATABASE_CA_CERT: customerAuthEmailOnly ? readFileSync(postgresTlsCertificate, "utf8") : undefined,
       SENDFLOW_PLESK_FIXTURE_DATABASE_URL: pleskRuntimeDatabaseUrl.toString(),
       SENDFLOW_PLESK_FIXTURE_DATABASE_CA_CERT: readFileSync(postgresTlsCertificate, "utf8"),
