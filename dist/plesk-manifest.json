@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-01T16:05:12.033Z",
-  "sourceCommit": "94460d44f7edd89672847fbe0bc2462d5396e29a",
+  "builtAt": "2026-12-01T16:13:51.925Z",
+  "sourceCommit": "f66716d5493eb276c68e977c43b801f6921760bc",
   "trackedWorktreeModified": false,
   "builderNode": "v24.22.3",
   "builderPnpm": "10.26.1",
@@ -114,8 +114,8 @@
     },
     {
       "path": "plesk-runtime-dependencies.tar.gz",
-      "bytes": 24010947,
-      "sha256": "6ee214d0cb740e5f5e69addf9c46316e73676e98b6873be7b37d598c8997c121"
+      "bytes": 24009864,
+      "sha256": "92065f4e3a26594763e07521338e4fe9f60a2458dbd9f9b7e57073b2ea46df0b"
     },
     {
       "path": "public/assets/chunk--TICjDqB.js",
@@ -875,9 +875,9 @@
   ],
   "runtimeDependencies": {
     "archive": "artifacts/sendflow/dist/plesk-runtime-dependencies.tar.gz",
-    "bytes": 24010947,
-    "sizeBytes": 24010947,
-    "sha256": "6ee214d0cb740e5f5e69addf9c46316e73676e98b6873be7b37d598c8997c121",
+    "bytes": 24009864,
+    "sizeBytes": 24009864,
+    "sha256": "92065f4e3a26594763e07521338e4fe9f60a2458dbd9f9b7e57073b2ea46df0b",
     "platform": "linux-x64",
     "node": "v24.22.3",
     "entries": 12526,
