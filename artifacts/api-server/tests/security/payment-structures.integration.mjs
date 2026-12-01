@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { encryptSensitiveData, createSensitiveDataLookupIndex } from "../../src/lib/sensitive-data-crypto.ts";
 import { applyPaymentStructures, planPaymentStructures, paymentStructureCatalog } from "../../scripts/payment-structures-migration.mjs";
@@ -17,6 +19,8 @@ const hash = (value = randomUUID()) => createHash("sha256").update(value).digest
 const provider = "fixture-payment-structures";
 const denied = (promise, codes = ["23514", "23505", "23503"]) =>
   assert.rejects(promise, (e) => codes.includes(e.code), "Expected a database integrity refusal");
+const rejectedByGuard = (promise, message) =>
+  assert.rejects(promise, (error) => error.code === "23514" && error.message === message);
 
 before(async () => {
   await owner.query(`INSERT INTO sf_payment_aggregators(code,name,enabled,created_by,updated_by)
@@ -131,6 +135,35 @@ test("stale migration plans fail without touching the database", async () => {
   } finally { client.release(); }
 });
 
+test("the shared-database migration runner refuses isolated targets before connecting", async () => {
+  const client = await owner.connect();
+  try {
+    const before = await planPaymentStructures(client);
+    const script = fileURLToPath(new URL("../../scripts/migrate-payment-structures.mjs", import.meta.url));
+    const result = spawnSync(process.execPath, [
+      "--experimental-strip-types",
+      script,
+      "--apply",
+      "--confirm-shared-database",
+      `--expected-hash=${"0".repeat(64)}`,
+    ], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+      env: {
+        PATH: process.env.PATH,
+        HOME: "/tmp",
+        DATABASE_URL: url.toString(),
+        SENDFLOW_DATABASE_TARGET: "development",
+      },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Stopped: shared database required/u);
+    const after = await planPaymentStructures(client);
+    assert.equal(after.fingerprint, before.fingerprint);
+    assert.deepEqual(after.conflicts, before.conflicts);
+  } finally { client.release(); }
+});
+
 test("disabled guards are detected as schema drift, not silently repaired", async () => {
   const client = await owner.connect();
   try {
@@ -190,6 +223,68 @@ test("duplicate events are refused and payment evidence is append-only", async (
   await denied(app.query("UPDATE sf_payment_confirmations SET provider_status='failed' WHERE id=$1", [proof.id]));
   await denied(app.query("DELETE FROM sf_payment_confirmations WHERE id=$1", [proof.id]));
   await denied(owner.query("TRUNCATE sf_payment_confirmations CASCADE"));
+});
+
+test("payment intents, attempts, confirmations and reservations reject history deletion", async () => {
+  const p = await intent({ kind: "international" });
+  const held = await reserve(p);
+  const leg = await dispatch(await attempt(p));
+  const proof = await evidence(leg);
+
+  for (const [table, id] of [
+    ["sf_payment_intents", p.payment.id],
+    ["sf_payment_attempts", leg.id],
+    ["sf_payment_confirmations", proof.id],
+    ["sf_wallet_payment_reservations", held.id],
+  ]) {
+    await rejectedByGuard(
+      owner.query(`DELETE FROM ${table} WHERE id=$1`, [id]),
+      "Payment financial history is append-only",
+    );
+  }
+
+  for (const table of [
+    "sf_payment_intents",
+    "sf_payment_attempts",
+    "sf_payment_confirmations",
+    "sf_wallet_payment_reservations",
+  ]) {
+    await rejectedByGuard(
+      owner.query(`TRUNCATE ${table} CASCADE`),
+      "Payment financial history is append-only",
+    );
+  }
+
+  assert.equal((await app.query("SELECT count(*)::int AS n FROM sf_payment_intents WHERE id=$1", [p.payment.id])).rows[0].n, 1);
+  assert.equal((await app.query("SELECT count(*)::int AS n FROM sf_payment_attempts WHERE id=$1", [leg.id])).rows[0].n, 1);
+  assert.equal((await app.query("SELECT count(*)::int AS n FROM sf_payment_confirmations WHERE id=$1", [proof.id])).rows[0].n, 1);
+  assert.equal((await app.query("SELECT count(*)::int AS n FROM sf_wallet_payment_reservations WHERE id=$1", [held.id])).rows[0].n, 1);
+});
+
+test("wallet ledger and administrator audit history reject edits, deletions and truncation", async () => {
+  const account = await customer(0);
+  const p = await intent({ account });
+  const { entry, after: balance } = await postLedger(owner, p, "credit", 10);
+  await owner.query("UPDATE sf_wallets SET balance_minor=$2 WHERE id=$1", [account.wallet.id, balance]);
+  const audit = (await owner.query(`INSERT INTO sf_admin_audit_logs
+    (admin_user_id,action,resource_type,resource_id)
+    VALUES('fixture-admin','credit_wallet','wallet',$1) RETURNING id`, [account.wallet.id])).rows[0];
+
+  for (const [table, id, update] of [
+    ["sf_wallet_ledger", entry.id, "UPDATE sf_wallet_ledger SET reason='rewritten' WHERE id=$1"],
+    ["sf_admin_audit_logs", audit.id, "UPDATE sf_admin_audit_logs SET outcome='failure' WHERE id=$1"],
+  ]) {
+    await rejectedByGuard(owner.query(update, [id]), "Financial history is append-only; a compensating entry is required");
+    await rejectedByGuard(owner.query(`DELETE FROM ${table} WHERE id=$1`, [id]),
+      "Financial history is append-only; a compensating entry is required");
+    await rejectedByGuard(owner.query(`TRUNCATE ${table} CASCADE`),
+      "Financial history is append-only; a compensating entry is required");
+  }
+
+  assert.equal((await owner.query("SELECT reason FROM sf_wallet_ledger WHERE id=$1", [entry.id])).rows[0].reason,
+    "Isolated payment settlement");
+  assert.equal((await owner.query("SELECT outcome FROM sf_admin_audit_logs WHERE id=$1", [audit.id])).rows[0].outcome,
+    "success");
 });
 
 test("provider references cannot be swapped and final states cannot regress", async () => {
