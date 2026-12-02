@@ -22,8 +22,11 @@ function parseMinorTotal(value: string | null | undefined): number {
   return parsed;
 }
 
-export async function loadMerchantPayoutWallet(userId: string): Promise<PayoutWalletSnapshot> {
-  const [wallet] = await db.select({
+export async function loadMerchantPayoutWallet(
+  userId: string,
+  database: Pick<typeof db, "select"> = db,
+): Promise<PayoutWalletSnapshot> {
+  const [wallet] = await database.select({
     id: walletsTable.id,
     balanceMinor: walletsTable.balanceMinor,
     currency: walletsTable.currency,

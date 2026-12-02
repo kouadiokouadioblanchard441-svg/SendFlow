@@ -27,6 +27,9 @@ import {
 } from "./payout-policy";
 import { resolveVerifiedFinalStatus } from "./payout-settlement-verification";
 import { enqueuePayoutWebhookEvent } from "./payout-webhook-outbox";
+import { loadMerchantPayoutWallet } from "../data/payout-wallet-balance";
+import { assertPayoutWalletCanCover } from "./payout-policy";
+import { logger } from "../lib/logger";
 
 type PayoutTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type PayoutRequest = typeof payoutRequestsTable.$inferSelect;
@@ -110,10 +113,6 @@ async function preparePayout(input: PayoutExecutionInput) {
       .from(usersTable)
       .where(eq(usersTable.id, input.merchantUserId))
       .for("update");
-    const monthlyLimit = await getAccountLimitSnapshot(input.merchantUserId);
-    if (!isWithinMonthlyAccountLimit(input.amountMinor, monthlyLimit.remainingAmount)) {
-      return { kind: "monthly_limit" as const };
-    }
     const [wallet] = await tx.select().from(walletsTable)
       .where(eq(walletsTable.userId, input.merchantUserId)).for("update").limit(1);
     if (!wallet) throw new Error("Payout wallet is missing");
@@ -127,6 +126,15 @@ async function preparePayout(input: PayoutExecutionInput) {
         return { kind: "idempotency_conflict" as const };
       }
       return { kind: "existing" as const, payout: existing };
+    }
+
+    // Re-read both payment and payout holds AFTER locking the wallet. A quote
+    // checked outside this transaction is not authority to reserve these funds.
+    const available = await loadMerchantPayoutWallet(input.merchantUserId, tx);
+    assertPayoutWalletCanCover(available.availableMinor, input.totalDebitMinor);
+    const monthlyLimit = await getAccountLimitSnapshot(input.merchantUserId);
+    if (!isWithinMonthlyAccountLimit(input.amountMinor, monthlyLimit.remainingAmount)) {
+      return { kind: "monthly_limit" as const };
     }
 
     const dayStart = new Date();
@@ -323,7 +331,7 @@ async function settlePayout(
 
     const [wallet] = await tx.select().from(walletsTable)
       .where(eq(walletsTable.id, payout.walletId)).for("update").limit(1);
-    if (!wallet || (receipt.status === "SUCCESSFUL" && wallet.balanceMinor < payout.totalDebitMinor)) return;
+    if (!wallet) throw new Error("Payout settlement wallet is missing");
     const now = new Date();
     const finalStatus = receipt.status === "SUCCESSFUL" ? "succeeded" : "failed";
     const proofEvidence = JSON.stringify({
@@ -333,6 +341,7 @@ async function settlePayout(
       status: receipt.status,
       amountMinor: receipt.amountMinor,
       currency: receipt.currency ?? payout.currency,
+      currencySource: receipt.currency === undefined ? "server_xof_channel" : "provider_status",
       phoneNumber: receipt.phoneNumber ?? null,
       payoutId: payout.id,
       providerChannelId: attempt.expectedExecutionChannelId,
@@ -359,6 +368,21 @@ async function settlePayout(
       verifiedAt: now,
     }).returning({ id: payoutConfirmationsTable.id });
     if (!proof) throw new Error("Payout settlement evidence was not recorded");
+
+    if (receipt.status === "SUCCESSFUL" && wallet.balanceMinor < payout.totalDebitMinor) {
+      // Preserve the verified success and the hold. Never manufacture a debit,
+      // mark failed, release the reservation or dispatch the payout again.
+      await tx.update(payoutAttemptsTable).set({ status: "uncertain", updatedAt: now })
+        .where(eq(payoutAttemptsTable.id, attempt.id));
+      const [flagged] = await tx.update(payoutRequestsTable).set({
+        status: "uncertain",
+        failureCode: "settlement_balance_unavailable",
+        updatedAt: now,
+      }).where(eq(payoutRequestsTable.id, payout.id)).returning();
+      if (!flagged) throw new Error("Payout reconciliation alert was not recorded");
+      await insertStateEvent(tx, flagged, payout.status, "uncertain", "settlement_balance_unavailable");
+      return true;
+    }
 
     let ledgerEntryId: string | null = null;
     if (finalStatus === "succeeded") {
@@ -401,6 +425,13 @@ async function settlePayout(
       }).where(eq(walletsTable.id, wallet.id));
     }
     await insertStateEvent(tx, updated, payout.status, finalStatus, `provider_${finalStatus}`);
+    return false;
+  }).then((requiresReconciliation) => {
+    if (requiresReconciliation) {
+      // Log only after the durable alert/event/proof transaction committed.
+      logger.error({ payoutId, code: "settlement_balance_unavailable" },
+        "Confirmed payout requires manual reconciliation; reservation retained");
+    }
   });
 }
 
@@ -438,6 +469,7 @@ export async function reconcilePayout(payoutId: string, force = false) {
   const [payout] = await db.select().from(payoutRequestsTable)
     .where(eq(payoutRequestsTable.id, payoutId)).limit(1);
   if (!payout || !["processing", "uncertain"].includes(payout.status) ||
+    payout.failureCode === "settlement_balance_unavailable" ||
     !payout.executionReferenceEncrypted || !payout.executionReferenceHash) return;
   if (!force && Date.now() - payout.updatedAt.getTime() < 5_000) return;
   const [attempt] = await db.select().from(payoutAttemptsTable)

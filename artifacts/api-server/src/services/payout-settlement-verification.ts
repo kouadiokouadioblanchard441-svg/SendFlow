@@ -1,5 +1,5 @@
 import { isMatchingPayoutSettlementEvidence } from "./payout-policy.ts";
-import { feexpayChannelForOperator } from "../providers/feexpay/catalog.ts";
+import { feexpayChannelForOperator, feexpayCountries } from "../providers/feexpay/catalog.ts";
 import type { FeexpayReceipt } from "../providers/feexpay/client.ts";
 import {
   createSensitiveDataLookupIndex,
@@ -28,13 +28,16 @@ export function resolveVerifiedFinalStatus(
   attempt: PayoutSettlementAttempt,
   receipt: FeexpayReceipt,
 ) {
+  const channel = feexpayChannelForOperator(payout.countryCode, payout.operatorId);
+  const country = feexpayCountries.find((entry) => entry.countryCode === channel?.countryCode);
   if (receipt.status === "PENDING" ||
     !attempt.executionReferenceHash ||
     !payout.executionReferenceEncrypted ||
     receipt.verifiedStatusOperation !== "payout" ||
     receipt.amountMinor !== payout.beneficiaryAmountMinor ||
+    payout.currency !== "XOF" || country?.currency !== "XOF" || !channel?.payoutPath ||
     (receipt.currency !== undefined && receipt.currency !== payout.currency) ||
-    feexpayChannelForOperator(payout.countryCode, payout.operatorId)?.id !==
+    channel.id !==
       attempt.expectedExecutionChannelId) return false;
   const expectedReference = decryptSensitiveData(
     payout.executionReferenceEncrypted,
@@ -47,7 +50,11 @@ export function resolveVerifiedFinalStatus(
   const phone = decryptSensitiveData(payout.beneficiaryPhoneEncrypted, "payout-beneficiary-phone", {
     authenticatedContext: payout.id,
   }).replace(/\D/g, "");
-  if (receipt.phoneNumber !== undefined && receipt.phoneNumber !== phone) return false;
+  // Official v2 payout status includes phoneNumber, but omits currency.
+  // Currency omission is permitted only for the server-bound XOF channel above.
+  if (receipt.phoneNumber !== phone ||
+    createSensitiveDataLookupIndex(phone, "payout-beneficiary-phone") !==
+      payout.beneficiaryPhoneHash) return false;
   const expected = {
     executionReferenceHash: attempt.executionReferenceHash,
     beneficiaryAmountMinor: payout.beneficiaryAmountMinor,

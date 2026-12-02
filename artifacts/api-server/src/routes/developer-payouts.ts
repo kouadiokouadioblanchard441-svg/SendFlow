@@ -39,6 +39,7 @@ import {
 import { createAndDispatchPayout, reconcilePayout } from "../services/payout-execution";
 import { decryptSensitiveData } from "../lib/sensitive-data-crypto";
 import { enqueuePayoutWebhookEvent } from "../services/payout-webhook-outbox";
+import { payoutReservationError } from "../services/payout-errors";
 
 const router: IRouter = Router();
 
@@ -74,6 +75,7 @@ function presentPayout(row: typeof payoutRequestsTable.$inferSelect) {
 }
 
 function sendPayoutError(req: Request, res: Response, error: unknown) {
+  error = payoutReservationError(error) ?? error;
   if (error instanceof PayoutPolicyError) {
     res.status(error.statusCode).json({ error: error.message });
     return;
@@ -132,14 +134,13 @@ router.post("/v1/payouts", async (req, res): Promise<void> => {
     return;
   }
   try {
-    const wallet = await loadMerchantPayoutWallet(key.userId);
     const configuration = await loadPayoutQuoteConfiguration(
       parsedBody.data.countryCode,
       parsedBody.data.operatorId,
     );
     const quote = calculatePayoutQuote(parsedBody.data, configuration);
-    await assertMonthlyOutgoingLimit(key.userId, quote.amountMinor);
-    assertPayoutWalletCanCover(wallet.availableMinor, quote.totalDebitMinor);
+    // Existing idempotent requests must be resolved before testing the current
+    // balance/usage. New requests are checked under the preparation locks.
     const beneficiaryPhone = normalizePayoutPhone(
       parsedBody.data.beneficiary.phoneNumber,
       configuration.country,
