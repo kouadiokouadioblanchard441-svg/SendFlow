@@ -1,10 +1,14 @@
 # Audit des règles métier et de la sécurité de SendFlow — 2 décembre 2026
 
 Portée : code du dépôt (API `artifacts/api-server`, schéma `lib/db`, migrations SQL), analyses
-automatiques locales et tests isolés. **Aucune donnée réelle n’a été lue ni modifiée**, aucun
+automatiques locales et tests isolés. Lors du passage initial, aucune donnée réelle n’a été lue ni modifiée, aucun
 paiement ni SMS n’a été déclenché, aucun code n’a été transmis à un service externe (Strix Cloud
 non utilisé). La base partagée Supabase était en pause : les contrôles en base réelle restent
 non vérifiés. Aucune logique métier n’a été modifiée pendant cet audit.
+
+**Mise à jour après restauration de Supabase :** des comptages agrégés et des lectures
+de métadonnées ont depuis été effectués sur la base réelle, sans lecture des fiches
+personnelles ni écriture. Les résultats actuels et les limites sont détaillés au §9.
 
 ## 1. Synthèse
 
@@ -150,3 +154,98 @@ via override pnpm, puis relancer les builds.
 3. M3 et F1 — preuve de versement plus stricte et alerte sur versement non débité.
 4. F2 — mise à jour des dépendances.
 5. Rejouer les contrôles de schéma en lecture seule sur la base réelle une fois réactivée.
+
+## 9. Vérification après restauration de Supabase
+
+### Connexion et données présentes
+
+- La connexion réelle a répondu aux requêtes de lecture. Le socket du client PostgreSQL
+  est chiffré en **TLS 1.3**, avec certificat accepté (`authorized=true`, aucune erreur
+  de vérification). Le résultat `ssl=false` de `pg_stat_ssl` décrit le segment vu par
+  PostgreSQL ; il ne contredit pas la vérification TLS du socket côté application.
+- Les 67 tables SendFlow attendues sont présentes. Cela ne constitue pas une comparaison
+  exhaustive de chaque colonne, index, contrainte ou définition de trigger.
+- Les 23 tables comptées sont vides : utilisateurs, identifiants et sessions clients,
+  identifiants et sessions super-administrateur, anciennes sessions et autorisations
+  administrateur, portefeuilles, grand livre, réservations et leurs totaux, transactions,
+  intentions/tentatives/confirmations de paiement, liens et paiements LinkFlow,
+  demandes et tentatives de versement, clés API, accès d’aperçu et dossiers/fichiers d’identité.
+  Ces comptages ne signifient pas que toutes les tables de configuration sont vides.
+- Aucun compte client ou administrateur n’est donc présent dans les tables contrôlées.
+  La recherche ciblée n’a pas trouvé de compte de démonstration créé automatiquement.
+  Le provisionnement d’un compte d’aperçu est une commande opérateur explicite, protégée
+  par des conditions d’environnement et des identifiants fournis via secrets.
+
+### Frontière navigateur / serveur
+
+- Aucun client Supabase ni chaîne de connexion PostgreSQL n’a été trouvé dans
+  `artifacts/sendflow/src`. Le contrôle des frontières de secrets a examiné 1 336 fichiers
+  texte et n’a signalé aucune occurrence interdite.
+- Les marqueurs de PIN et autres états du navigateur ne valent pas autorisation.
+  Les accès privés contrôlés utilisent la session serveur et, lorsque requis, son
+  déverrouillage PIN ; les filtres de propriétaire viennent de cette session.
+- Modifier l’affichage de son propre navigateur reste toujours possible. L’objectif
+  vérifié est qu’une telle modification ne puisse pas changer les autorisations,
+  prix, soldes ou données d’un autre utilisateur sur le serveur.
+- Certaines actions client restent prévues par le produit, notamment la modification de
+  son propre profil et de ses préférences via l’API. Elles ne constituent pas un accès
+  direct à la base et ne sont pas des opérations administrateur.
+
+### Protections et droits SQL constatés
+
+- RLS est activé sur **67/67 tables**, sans politique permissive définie et sans
+  `FORCE ROW LEVEL SECURITY`. Les rôles `anon` et `authenticated` ne possèdent ni
+  privilège superutilisateur ni `BYPASSRLS` ; les accès aux lignes sont donc refusés
+  par défaut dans ce contexte.
+- Aucun droit SELECT/INSERT/UPDATE/DELETE n’est attribué au pseudo-rôle `PUBLIC`.
+  En revanche, `anon`, `authenticated` et `service_role` possèdent ces droits sur les
+  67 tables ; RLS reste nécessaire pour bloquer les accès aux lignes des deux premiers.
+- **Durcissement nécessaire :** `anon` et `authenticated` possèdent également
+  `TRUNCATE` sur **67/67 tables**. RLS ne s’applique pas à `TRUNCATE`. Ce droit SQL
+  excessif doit être retiré dans une intervention autorisée. Aucune capacité d’appel
+  depuis un navigateur ou un RPC exposé n’a été démontrée pendant ce contrôle ; il ne
+  faut pas confondre permission SQL et exploit distant prouvé.
+- **Moindre privilège non respecté par la connexion serveur :** son rôle n’est pas
+  superutilisateur, mais possède `BYPASSRLS`, l’accès propriétaire aux 67 tables et
+  le droit de créer dans `public`. Les gardes applicatives restent donc essentielles.
+  La cible recommandée est un rôle d’exécution dédié, sans propriété ni DDL, distinct
+  du rôle de migration, avec des permissions explicitement compatibles avec les
+  traitements financiers. Aucun rôle n’a été changé.
+- Les triggers de garde des intentions de paiement, de réservations paiement/payout,
+  de plancher de portefeuille, d’immutabilité du grand livre et de protection des
+  transactions figurent dans le catalogue réel des six tables financières examinées.
+  Leur présence n’est pas une preuve d’équivalence complète avec les migrations ni
+  de fonctionnement sous tous les rôles : les tests de mutation sont restés isolés.
+- Les trois fonctions `SECURITY DEFINER` publiques examinées renvoient un type
+  `trigger` ou `event_trigger`, avec `search_path=pg_catalog` : l’autorisation EXECUTE
+  publique constatée n’établit pas un RPC SQL ordinaire permettant de les appeler.
+  Aucun contournement de RLS n’a été démontré par ces fonctions.
+
+### Tests rejoués
+
+| Vérification | Résultat |
+|---|---|
+| Routes et contrôles d’accès isolés | 276 réussis, 1 ignoré (distribution Plesk absente) |
+| Prérequis CSRF et proxy de fichiers de la commande routes | 14/14 |
+| Authentification | 52/52 |
+| Sécurité | 49/49 |
+| Finance avec PostgreSQL temporaire | 41/41 |
+| LinkFlow avec PostgreSQL temporaire | 14/14 |
+| Frontières des secrets | 16/16 |
+| Journaux expurgés | 3/3 |
+| Recherche de secrets interdits | 0 résultat sur 1 336 fichiers texte |
+
+Les tests isolés ont notamment exercé le refus d’accès aux transactions d’autrui,
+la séparation des listes et curseurs LinkFlow, les faux rôles administrateur,
+les frais falsifiés, les réservations concurrentes et l’idempotence.
+Les suites se recouvrent : leurs nombres ne sont pas un total de scénarios uniques.
+
+### Conclusion et limites actuelles
+
+Les contrôles exécutés n’ont pas démontré de contournement interutilisateur ni de
+modification de solde par un simple état navigateur. Ce n’est pas une garantie
+d’absence de faille. Les permissions SQL excessives ci-dessus et les constats métier
+M1/M2/M3/F1 restent à traiter ; les mises à jour de dépendances restent aussi proposées.
+Les paiements réels, SMS, connexions client réelles, production Plesk, réponses fournisseurs,
+exposition RPC complète et audit exhaustif du schéma réel n’ont pas été validés ici.
+Aucun droit SQL, compte, solde, code applicatif ou paramètre TLS n’a été modifié.
