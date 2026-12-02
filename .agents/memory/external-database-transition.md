@@ -64,3 +64,9 @@ The payment schema-version registry rejects updates and deletes. A reviewed payo
 **Why:** The payout migration deliberately extends a payment guard, so its catalog no longer matches the earlier migration's fingerprint; tests must not bypass the immutable registry to force a green result.
 
 **How to apply:** Keep version records immutable. Verify the final catalog and protected data before registering its fingerprint; test partial migration states for safe refusal rather than silently replaying the base migration.
+
+For Supabase shared-pooler errors `XX000` / `ENOTFOUND` mentioning a missing tenant or user, verify the exact dashboard-provided host and project-qualified username before changing certificates or resetting passwords. Never construct a pooler host from its region.
+
+**Why:** The pooler cluster index is not determined by the region; a reachable Supabase hostname and syntactically valid username can still point to different projects. Supabase's official tenant/user troubleshooting guidance identifies this as a host/username mapping issue, not a TLS error.
+
+**How to apply:** Ask for the complete connection string through the secure secret form, copied from the project's Connect dialog with only the password placeholder replaced. Preserve verified TLS and do not repeatedly request an unchanged secret without investigating its source.
