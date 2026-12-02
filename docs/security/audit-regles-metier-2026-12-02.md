@@ -1,0 +1,152 @@
+# Audit des règles métier et de la sécurité de SendFlow — 2 décembre 2026
+
+Portée : code du dépôt (API `artifacts/api-server`, schéma `lib/db`, migrations SQL), analyses
+automatiques locales et tests isolés. **Aucune donnée réelle n’a été lue ni modifiée**, aucun
+paiement ni SMS n’a été déclenché, aucun code n’a été transmis à un service externe (Strix Cloud
+non utilisé). La base partagée Supabase était en pause : les contrôles en base réelle restent
+non vérifiés. Aucune logique métier n’a été modifiée pendant cet audit.
+
+## 1. Synthèse
+
+| Priorité | Constat | Statut |
+|---|---|---|
+| Moyenne | Un dépassement concurrent des réservations payout est bloqué par la base, mais renvoyé au marchand comme une indisponibilité (503) | Confirmé par lecture de code |
+| Moyenne | Un paiement LinkFlow encaissé peut rester « incertain » sans crédit si le compte bénéficiaire devient inactif ou non vérifié entre la demande et la confirmation | Confirmé par lecture de code ; procédure de rapprochement à vérifier |
+| Moyenne | La vérification d’un versement accepte une réponse fournisseur sans devise ni téléphone | Confirmé par lecture de code |
+| Faible | Un versement confirmé par le fournisseur reste « processing » sans alerte si le solde ne couvre plus le débit | Confirmé par lecture de code ; rendu improbable par les triggers |
+| Faible | Dépendances vulnérables : `tar`, `glob`, `minimatch` | Outillage Capacitor (dev) ; `minimatch` via `archiver` côté serveur, motifs non contrôlés par l’utilisateur |
+| Info | 7 alertes SAST « critiques » d’injection SQL, 2 moyennes, 1 alerte de confidentialité | Faux positifs (détails §5) |
+
+Aucune vulnérabilité critique ou élevée exploitable n’a été démontrée.
+
+## 2. Cartographie et frontières de confiance
+
+- **Clients (`/api/me/*`)** : session serveur (cookie), PIN/biométrie, quota par IP et par
+  compte. Toutes les requêtes de liens de paiement filtrent par `session.userId`
+  (`routes/payment-links.ts`).
+- **Payeurs publics (`/api/public/payment-links/*`)** : jeton de lien + jeton de suivi haché
+  (SHA-256, 64 hex) ; le statut est recalculé côté serveur auprès du fournisseur.
+- **Marchands (`/api/v1/*`)** : clés secrètes hachées (`developer-api-security.ts`), portée
+  par permission (`payout_read`, `payout_create`), filtrage systématique par `key.userId`,
+  clé d’idempotence obligatoire pour les versements.
+- **Administrateurs** : chaîne `routes/index.ts` — garde réseau → session → journal d’audit →
+  step-up → permission par méthode HTTP ; porte secrète et liste IP dans `app.ts`.
+- **Fournisseurs (FeexPay, PayDunya)** : la confirmation n’est jamais acceptée d’un rappel
+  seul ; seul un appel de statut authentifié, avec correspondance exacte de référence, montant
+  et canal, finalise une opération.
+- **Webhooks entrants Resend** : signature Svix vérifiée sur le corps brut ; 503 si la clé
+  n’est pas configurée.
+- **Base de données** : contraintes CHECK, unicité des clés d’idempotence du grand livre,
+  triggers de réservation et de plancher de solde, rôle applicatif sans DDL
+  (`scripts/financial-activation/permissions.sql`).
+
+## 3. Règles vérifiées
+
+| Règle | Où elle est imposée | Preuve |
+|---|---|---|
+| Frais calculés côté serveur (devis transfert, payout, LinkFlow) | `services/transfer-quote.ts`, `payout-policy.ts`, `linkflow-payment-policy.ts` | taux lu en base, borné 0–100 ; tests `test:transfer-quote` (4/4), `test:payout-policy` (8/8) |
+| Pas de double crédit LinkFlow | clé `payment:<intent>:credit` unique sur `sf_wallet_ledger`, verrous `FOR UPDATE` intent/tentative/portefeuille | schéma `wallet-ledger.ts` ; `test:finance:isolated` |
+| Pas de double débit payout | clé `payout:<id>:debit` unique, transition `processing/uncertain → succeeded` sous verrou | `payout-execution.ts` `settlePayout` |
+| Rejeu d’une demande de versement | même clé + même empreinte → même résultat ; empreinte différente → 409 | `preparePayout` |
+| Réservations atomiques, pas de dépassement du solde | triggers `sf_payout_reservation_total_guard`, `sf_wallet_reservation_total_apply`, `sf_wallet_reservation_total_floor` | migration `2026-11-09-wallet-reservation-totals.sql`, exécutée deux fois dans la base isolée |
+| Plafond mensuel et plafond journalier payout (succès + réservations actives) | recalculés dans la transaction, utilisateur verrouillé | `preparePayout` ; échec fermé si la limite journalière est absente |
+| Nombre maximal d’utilisations d’un lien | utilisations réservées à la création de tentative, incrément conditionnel au règlement | `linkflow-payment-execution.ts` |
+| Versements inactifs par défaut | `isPayoutExecutionEnabled()` exige le mode live autorisé et les identifiants FeexPay | `payout-policy.ts` |
+| Annulation d’un versement | uniquement avant envoi, sous verrous, avec événement d’état | `routes/developer-payouts.ts` |
+| Pas de vérification de paiement depuis l’aperçu partagé | `isSharedDatabasePreview()` → 503 | `linkflow-payment-execution.ts` |
+| Requêtes SQL paramétrées | test `sql-injection-boundary` | `test:security` |
+| Journaux expurgés | sérialiseurs pino | `test:log-safety` |
+
+## 4. Scénarios de contournement examinés
+
+- **Requête falsifiée (montant/frais)** : le client n’envoie que le montant et le choix du
+  payeur des frais ; frais, total et montant bénéficiaire sont recalculés.
+- **Accès aux données d’autrui** : liens, versements et sessions marchandes filtrés par
+  propriétaire ; un identifiant étranger renvoie 404. Le curseur de pagination est aussi
+  restreint au propriétaire.
+- **Appels concurrents** : verrous ligne + triggers. Le cas de deux versements simultanés
+  qui dépassent ensemble le solde est rejeté par la base (voir constat M1 pour la réponse).
+- **Rejeu** : clés d’idempotence uniques (grand livre, transactions, tentatives) ; signature
+  Svix avec horodatage pour Resend.
+- **Faux rappel fournisseur** : sans effet, la finalisation passe par un appel de statut
+  authentifié.
+
+## 5. Constats détaillés
+
+### M1 — Erreur 503 au lieu d’un refus explicite en cas de dépassement concurrent
+`routes/developer-payouts.ts` vérifie le solde disponible avant la transaction ; la
+transaction `preparePayout` ne revérifie pas le disponible et s’appuie sur le trigger, dont
+l’erreur `23514` est capturée par `sendPayoutError` comme une panne (503). Le marchand peut
+réessayer en croyant à une indisponibilité.
+**Correction** : revérifier le disponible dans la transaction après verrouillage du
+portefeuille, et convertir `23514 Insufficient unreserved wallet funds` en 422/409.
+
+### M2 — Paiement encaissé laissé « incertain »
+`retryWalletSettlement` passe l’intent en `uncertain` si, au moment du règlement, le compte
+n’est plus actif, le téléphone n’est plus vérifié, le portefeuille est inactif, ou si le
+plafond d’utilisation est atteint. L’argent est encaissé sans crédit.
+**Correction** : file de rapprochement administrateur pour ces intents, alerte, et décision
+explicite (crédit ou remboursement) journalisée.
+
+### M3 — Champs facultatifs dans la preuve de versement
+`resolveVerifiedFinalStatus` accepte une réponse sans `currency` ou sans `phoneNumber`, et la
+comparaison du compte d’exécution reprend la valeur attendue (le contrôle réel est fait avant,
+dans `reconcilePayout`).
+**Correction** : exiger devise et téléphone si l’API FeexPay les renvoie toujours ; sinon,
+documenter l’exception et la couvrir par un test.
+
+### F1 — Versement confirmé sans débit
+Dans `settlePayout`, si le fournisseur confirme mais que le solde est inférieur au débit, la
+fonction sort sans trace. Les triggers de plancher rendent ce cas improbable.
+**Correction** : marquer le versement « à rapprocher » et alerter.
+
+### F2 — Dépendances
+- `tar@7.5.22`, `glob@14.0.3`, `minimatch@11.0.3` via `@capacitor/cli` (dépendance de
+  développement de `artifacts/sendflow`) : pas exécutés en production.
+- `minimatch@11.0.3` via `archiver → readdir-glob` dans l’API : utilisé seulement pour
+  générer des archives ZIP d’identité, sans motif fourni par l’utilisateur.
+**Correction** : mettre à jour vers `minimatch` 11.0.8, `glob` 14.0.6 et `tar` 7.5.24 (ou 8.x)
+via override pnpm, puis relancer les builds.
+
+### Faux positifs SAST et confidentialité
+- `scripts/developer-integrations-migration.mjs` l. 237–273 : `migrationSql` est une constante
+  du script ; les seules valeurs dynamiques sont passées en paramètres.
+- `src/lib/admin-auth-crypto.ts:94` : HMAC-SHA1 imposé par la norme TOTP (RFC 6238).
+- `src/routes/developer-payouts.ts:187` : en-tête `Location` construit avec un UUID généré
+  par le serveur, pas une redirection ouverte.
+- `src/lib/log-safety.test.mjs:20` : faux secrets utilisés pour tester l’expurgation.
+
+## 6. Tests et analyses exécutés
+
+| Commande | Résultat |
+|---|---|
+| `test:security` | 49/49 |
+| `test:auth` | 52/52 |
+| `test:transfer-quote` | 4/4 |
+| `test:payout-policy` | 8/8 |
+| `test:body-parser-security` | 7/7 |
+| `test:sensitive-data-crypto` | 17/17 |
+| `test:log-safety` | 3/3 |
+| `test:wallet-integrity` | 3/3 |
+| `test:finance:isolated` (PostgreSQL jetable, socket privé) | 41/41 |
+| `test:payment-links:isolated` | 14/14 |
+| `test:payment-structures` | 27/27 |
+| `test:routes:isolated` | 276/277, 1 ignoré (distribution Plesk absente) |
+| Audit de dépendances, SAST, analyse de confidentialité | voir §5 |
+
+## 7. Points non vérifiés
+
+- État réel de la base Supabase (triggers installés, rôles, droits, données de limites) :
+  projet en pause pendant l’audit.
+- Comportement réel des API FeexPay/PayDunya (format exact des réponses de statut).
+- Test d’intrusion dynamique (Strix) : non lancé sans votre accord, car il nécessite soit un
+  envoi du code à un service externe, soit l’exécution d’agents contre l’application.
+- Fonctionnement de la configuration Plesk en production.
+
+## 8. Corrections recommandées (ordre)
+
+1. M1 — refus explicite et revérification du solde dans la transaction de versement.
+2. M2 — rapprochement administrateur des paiements encaissés non crédités.
+3. M3 et F1 — preuve de versement plus stricte et alerte sur versement non débité.
+4. F2 — mise à jour des dépendances.
+5. Rejouer les contrôles de schéma en lecture seule sur la base réelle une fois réactivée.
