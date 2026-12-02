@@ -4,7 +4,10 @@ SendFlow est une application de transfert et de gestion de flux destinée aux ut
 
 ## Run & Operate
 
+- Use the managed Node.js 24 toolchain (not the importer's default Node.js 20).
 - `pnpm install --frozen-lockfile` — install the workspace dependencies after import
+- After import, restore `SUPABASE_DATABASE_URL` through Replit Secrets before starting the API or viewing the application. The frontend's server-side IP access check also requires this connection and intentionally returns HTTP 503 when it is unavailable; do not bypass it. Preserve the existing verified `DATABASE_CA_CERT` configuration.
+- Restore the existing encryption and authentication secrets before testing signed-in features; never generate replacement encryption keys for existing data. Keep shared-database preview restrictions enabled.
 - Replit Preview runs the managed `artifacts/sendflow: web`, `artifacts/api-server: API Server`, and `artifacts/mockup-sandbox: Component Preview Server` services.
 - SendFlow web preview: root path `/`, service port 26095
 - API server: `/api`, service port 8080

@@ -8,15 +8,15 @@ router = "path"
 
 [[services]]
 name = "web"
-paths = [ "/" ]
+paths = ["/"]
 localPort = 26095
 
 [services.development]
 run = "pnpm --filter @workspace/sendflow run dev"
 
 [services.production]
-build = [ "pnpm", "--filter", "@workspace/sendflow", "run", "build" ]
-run = [ "node", "artifacts/sendflow/dist/server/index.mjs" ]
+build = ["pnpm", "--filter", "@workspace/sendflow", "run", "build"]
+run = ["node", "artifacts/sendflow/dist/server/index.mjs"]
 
 [services.env]
 PORT = "26095"

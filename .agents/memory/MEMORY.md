@@ -56,6 +56,6 @@
 - [Plesk auto-deployment](plesk-auto-deployment.md) — GitHub Actions builds and tracks only Plesk production packages; keep Plesk's restricted post-Pull check shell-only.
 - [Plesk pnpm build approvals](plesk-pnpm-build-approvals.md) — Keep only reviewed lifecycle scripts allowed in both pnpm build-approval formats for Plesk compatibility.
 - [Frontend asset tracking](ci-asset-tracking.md) — Move imported production assets out of globally ignored uploads into tracked artifact source directories.
-- [Replit Node patch versions](replit-node-patch-version.md) — The managed Node 24 module offers 24.22.1, not the Plesk-required 24.22.2; custom PATH setup can affect the Run command.
+- [Replit Node patch versions](replit-node-patch-version.md) — Check the live module catalog before using a custom binary; old Plesk patch-version mismatches may no longer apply.
 - [Plesk production incident handling](plesk-production-debugging.md) — Separate proven symptoms from causes; never claim a Plesk incident fixed before checking the live service.
 - [Turnstile hostname boundaries](turnstile-hostname-boundaries.md) — Replit preview and Plesk production hostnames are separate; test with mocked Siteverify rather than weakening validation.

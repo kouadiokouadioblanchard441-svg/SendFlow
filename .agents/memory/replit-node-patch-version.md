@@ -3,8 +3,8 @@ name: Replit Node patch versions
 description: Runtime catalog limits and custom Node patch-version setup in this SendFlow workspace.
 ---
 
-Replit's managed `nodejs-24` module currently provides Node 24.22.1, while the Plesk panel currently offers Node 24.22.3. The managed module catalog does not offer the exact Plesk patch version; the official Node 24.22.3 Linux x64 binary is available for verified local builds.
+Check the live managed module catalog before choosing a custom Node binary. Its available patch version changes, so an earlier mismatch with the Plesk runtime may no longer apply.
 
-**Why:** The production packaging script rejects a builder version that differs from the Plesk runtime, and Replit's managed module catalog only exposes the latest patch within a major version.
+**Why:** Production packaging requires a builder matching the Plesk runtime, but the managed catalog can catch up with that runtime. A previous patch-version limitation must not become a permanent custom-toolchain requirement.
 
-**How to apply:** Use the checksummed official binary temporarily for production builds when the managed module does not match; do not alter the Replit Run configuration merely to pin a build toolchain.
+**How to apply:** Prefer the managed module when its version matches. Only use a checksummed official binary temporarily for production builds when it does not; do not alter the Replit Run configuration merely to pin a build toolchain.
