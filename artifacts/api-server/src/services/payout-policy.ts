@@ -60,7 +60,7 @@ export function assertPayoutWalletCanCover(availableBalanceMinor: number, totalD
     throw new PayoutPolicyError(400, "Le montant total du versement est invalide.");
   }
   if (!Number.isSafeInteger(availableBalanceMinor) || availableBalanceMinor < totalDebitMinor) {
-    throw new PayoutPolicyError(422, "Le solde disponible SendFlow est insuffisant.");
+    throw new PayoutPolicyError(422, "Le solde disponible SendFlow est insuffisant, certains fonds peuvent déjà être réservés.");
   }
 }
 

@@ -196,6 +196,9 @@ export default function AdminPayoutsPage() {
   });
   const rejectMutation = useRejectAdminPayout();
   const payouts = listQuery.data?.items ?? [];
+  const reconciliationPayouts = payouts.filter(
+    (payout) => payout.failureCode === 'settlement_balance_unavailable',
+  );
   const filteredPayouts = useMemo(() => {
     const needle = search.trim().toLowerCase();
     if (!needle) return payouts;
@@ -275,6 +278,34 @@ export default function AdminPayoutsPage() {
           Aucun statut de réussite ne peut être forcé depuis l’administration.
         </AlertDescription>
       </Alert>
+
+      {reconciliationPayouts.length > 0 && (
+        <Alert variant="destructive" data-testid="alert-payout-settlement-reconciliation">
+          <AlertTriangle className="size-4" />
+          <AlertTitle>Versement confirmé à rapprocher</AlertTitle>
+          <AlertDescription>
+            <p>
+              {reconciliationPayouts.length === 1
+                ? 'Un versement est confirmé par le fournisseur, mais son débit reste à rapprocher. Les fonds sont toujours réservés.'
+                : `${reconciliationPayouts.length} versements sont confirmés par le fournisseur, mais leurs débits restent à rapprocher. Les fonds restent réservés.`}
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {reconciliationPayouts.slice(0, 5).map((payout) => (
+                <Button
+                  key={payout.id}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedId(payout.id)}
+                  data-testid={`button-review-payout-reconciliation-${payout.id}`}
+                >
+                  Examiner {payout.reference}
+                </Button>
+              ))}
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {feedback && (
         <Alert data-testid="alert-admin-payout-success">

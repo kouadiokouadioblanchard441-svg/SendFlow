@@ -58,7 +58,15 @@ globalThis.fetch = async (input, init) => {
 };
 const runtime = createRequire(import.meta.url)(runtimePath);
 const owner = new pg.Pool({ host: socket, port: 15432, database: "postgres", user: "sf_fixture_owner" });
-const { pool, executeAdminWalletAdjustment, consumeTransferQuoteQuota } = runtime;
+const {
+  pool,
+  executeAdminWalletAdjustment,
+  consumeTransferQuoteQuota,
+  createAndDispatchPayout,
+  reconcilePayout,
+  payoutReservationError,
+  resolveVerifiedFinalStatus,
+} = runtime;
 const tokens = {}, transactions = {};
 let server, logoServer;
 
@@ -519,6 +527,296 @@ test("payout reservations serialize against one SendFlow wallet and cannot excee
     JOIN sf_wallets w ON w.id=r.wallet_id
     WHERE w.user_id=$1`, [merchantUserId])).rows[0];
   assert.equal(Number(releasedTotal.reserved_minor), 0);
+});
+
+test("payout service rechecks reservations after locking and returns a clear funds refusal", async () => {
+  const merchantUserId = "fixture-payout-service";
+  await owner.query("INSERT INTO sf_users(id,status,phone_verified_at) VALUES($1,'active',now())", [merchantUserId]);
+  await owner.query("INSERT INTO sf_wallets(user_id,balance_minor,currency) VALUES($1,500,'XOF')", [merchantUserId]);
+  await owner.query("UPDATE sf_countries SET payout_enabled=true WHERE country_code='ci'");
+  await owner.query(`INSERT INTO sf_operator_catalog
+    (operator_id,country_code,name,short_name,initials,brand,enabled,payout_enabled,
+     deposit_enabled,inter_network_enabled,international_enabled,created_by,updated_by)
+    VALUES('mtn-ci','ci','Fixture MTN','MTN','MT','generic',true,true,true,true,true,'fixture','fixture')
+    ON CONFLICT DO NOTHING`);
+  await owner.query("UPDATE sf_operator_catalog SET enabled=true,payout_enabled=true WHERE operator_id='mtn-ci'");
+
+  const publicKey = `sfpk_test_${randomBytes(32).toString("base64url")}`;
+  const secretKey = `sfsk_test_${randomBytes(32).toString("base64url")}`;
+  const [apiKey] = (await owner.query(`INSERT INTO sf_developer_api_keys
+    (user_id,label,public_key,public_key_prefix,public_key_hash,secret_key_prefix,secret_key_hash)
+    VALUES($1,'isolated payout service',$2,'sfpk_test_fixture1',$3,'sfsk_test_fixture1',$4)
+    RETURNING id`, [
+    merchantUserId,
+    publicKey,
+    createHash("sha256").update(publicKey).digest("hex"),
+    createHash("sha256").update(secretKey).digest("hex"),
+  ])).rows;
+
+  const providerReference = `fixture-${randomUUID()}`;
+  let fakeProviderCalls = 0;
+  const savedFetch = globalThis.fetch;
+  const savedEnvironment = Object.fromEntries([
+    "NODE_ENV", "SENDFLOW_DATABASE_TARGET", "FEEXPAY_EXECUTION_HOST", "FEEXPAY_MODE",
+    "FEEXPAY_API_KEY", "FEEXPAY_SHOP_ID",
+  ].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, {
+    NODE_ENV: "production",
+    SENDFLOW_DATABASE_TARGET: "production",
+    FEEXPAY_EXECUTION_HOST: "plesk",
+    FEEXPAY_MODE: "live",
+    FEEXPAY_API_KEY: "fixture-provider-key",
+    FEEXPAY_SHOP_ID: "fixture-provider-shop",
+  });
+  globalThis.fetch = async (input, init) => {
+    fakeProviderCalls += 1;
+    const url = new URL(String(input));
+    if (url.pathname === "/api/payouts/public/mtn_ci" && init?.method === "POST") {
+      const requestBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({
+        reference: providerReference,
+        status: "PENDING",
+        amount: requestBody.amount,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.pathname === `/api/payouts/status/public/${providerReference}` && init?.method === "GET") {
+      return new Response(JSON.stringify({
+        reference: providerReference,
+        status: "PENDING",
+        amount: 300,
+        phoneNumber: "2250102030405",
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error("Unexpected provider request in isolated payout test");
+  };
+
+  const configuration = {
+    country: {
+      countryCode: "ci", phonePrefix: "+225", minPhoneDigits: 8, maxPhoneDigits: 10,
+      enabled: true, payoutEnabled: true,
+    },
+    operator: { operatorId: "mtn-ci", countryCode: "ci", enabled: true, payoutEnabled: true },
+    feePercent: 0,
+    pricingVersion: 1,
+    minimumPayoutMinor: 200,
+    maximumTransferMinor: 1_000_000,
+    maximumPayoutDailyMinor: 1_000_000,
+    executionRouteEnabled: true,
+    routedAggregatorCode: "feexpay",
+  };
+  const input = (amountMinor, idempotencyKey) => ({
+    merchantUserId,
+    apiKeyId: apiKey.id,
+    idempotencyKey,
+    merchantReference: null,
+    amountMinor,
+    countryCode: "ci",
+    operatorId: "mtn-ci",
+    currency: "XOF",
+    feePayer: "merchant",
+    beneficiaryPhone: "+2250102030405",
+    beneficiaryName: null,
+    configuration,
+    feePercent: 0,
+    pricingVersion: 1,
+    feeMinor: 0,
+    totalDebitMinor: amountMinor,
+    beneficiaryAmountMinor: amountMinor,
+  });
+
+  let results;
+  try {
+    results = await Promise.allSettled([
+      createAndDispatchPayout(input(300, randomUUID())),
+      createAndDispatchPayout(input(250, randomUUID())),
+    ]);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [key, value] of Object.entries(savedEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  const fulfilled = results.filter((result) => result.status === "fulfilled");
+  const rejected = results.filter((result) => result.status === "rejected");
+  assert.equal(fulfilled.length, 1);
+  assert.equal(rejected.length, 1);
+  assert.equal(rejected[0].reason.statusCode, 422);
+  assert.match(rejected[0].reason.message, /solde disponible.*réservés/i);
+  assert.equal(fakeProviderCalls, 2, "only the single accepted payout reaches the mocked provider");
+
+  const rows = await owner.query(`SELECT status,reservation_state,total_debit_minor
+    FROM sf_payout_requests WHERE merchant_user_id=$1`, [merchantUserId]);
+  assert.equal(rows.rows.length, 1);
+  assert.equal(rows.rows[0].reservation_state, "active");
+  assert.equal(Number(rows.rows[0].total_debit_minor), 300);
+  assert.equal(Number((await owner.query("SELECT balance_minor FROM sf_wallets WHERE user_id=$1",
+    [merchantUserId])).rows[0].balance_minor), 500);
+
+  const databaseError = Object.assign(new Error("Insufficient unreserved wallet funds"), { code: "23514" });
+  const mapped = payoutReservationError({ cause: { cause: databaseError } });
+  assert.equal(mapped.statusCode, 422);
+  assert.equal(payoutReservationError(Object.assign(new Error("different constraint"), { code: "23514" })), null);
+});
+
+test("confirmed payout with an unavailable debit enters visible reconciliation and later settles once", async () => {
+  const merchantUserId = "fixture-payout-reconcile";
+  await owner.query("INSERT INTO sf_users(id,status,phone_verified_at) VALUES($1,'active',now())", [merchantUserId]);
+  await owner.query("INSERT INTO sf_wallets(user_id,balance_minor,currency) VALUES($1,500,'XOF')", [merchantUserId]);
+  const publicKey = `sfpk_test_${randomBytes(32).toString("base64url")}`;
+  const secretKey = `sfsk_test_${randomBytes(32).toString("base64url")}`;
+  const [apiKey] = (await owner.query(`INSERT INTO sf_developer_api_keys
+    (user_id,label,public_key,public_key_prefix,public_key_hash,secret_key_prefix,secret_key_hash)
+    VALUES($1,'isolated payout reconciliation',$2,'sfpk_test_fixture2',$3,'sfsk_test_fixture2',$4)
+    RETURNING id`, [
+    merchantUserId,
+    publicKey,
+    createHash("sha256").update(publicKey).digest("hex"),
+    createHash("sha256").update(secretKey).digest("hex"),
+  ])).rows;
+  const providerReference = `fixture-${randomUUID()}`;
+  let reduceBalanceOnStatus = true;
+  const providerCalls = [];
+  const savedFetch = globalThis.fetch;
+  const savedEnvironment = Object.fromEntries([
+    "NODE_ENV", "SENDFLOW_DATABASE_TARGET", "FEEXPAY_EXECUTION_HOST", "FEEXPAY_MODE",
+    "FEEXPAY_API_KEY", "FEEXPAY_SHOP_ID",
+  ].map((key) => [key, process.env[key]]));
+  Object.assign(process.env, {
+    NODE_ENV: "production",
+    SENDFLOW_DATABASE_TARGET: "production",
+    FEEXPAY_EXECUTION_HOST: "plesk",
+    FEEXPAY_MODE: "live",
+    FEEXPAY_API_KEY: "fixture-provider-key",
+    FEEXPAY_SHOP_ID: "fixture-provider-shop",
+  });
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    providerCalls.push({ method: init?.method ?? "GET", path: url.pathname });
+    if (url.pathname === "/api/payouts/public/mtn_ci" && init?.method === "POST") {
+      return new Response(JSON.stringify({
+        reference: providerReference, status: "PENDING", amount: 300,
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.pathname === `/api/payouts/status/public/${providerReference}` && init?.method === "GET") {
+      if (reduceBalanceOnStatus) {
+        reduceBalanceOnStatus = false;
+        await owner.query("ALTER TABLE public.sf_wallets DISABLE TRIGGER ALL");
+        try {
+          await owner.query("UPDATE sf_wallets SET balance_minor=250 WHERE user_id=$1", [merchantUserId]);
+        } finally {
+          await owner.query("ALTER TABLE public.sf_wallets ENABLE TRIGGER ALL");
+        }
+      }
+      return new Response(JSON.stringify({
+        reference: providerReference,
+        status: "SUCCESSFUL",
+        amount: 300,
+        phoneNumber: "2250102030405",
+        // FeexPay's documented v2 payout status omits currency.
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error("Unexpected provider request in isolated payout reconciliation test");
+  };
+
+  const configuration = {
+    country: {
+      countryCode: "ci", phonePrefix: "+225", minPhoneDigits: 8, maxPhoneDigits: 10,
+      enabled: true, payoutEnabled: true,
+    },
+    operator: { operatorId: "mtn-ci", countryCode: "ci", enabled: true, payoutEnabled: true },
+    feePercent: 0,
+    pricingVersion: 1,
+    minimumPayoutMinor: 200,
+    maximumTransferMinor: 1_000_000,
+    maximumPayoutDailyMinor: 1_000_000,
+    executionRouteEnabled: true,
+    routedAggregatorCode: "feexpay",
+  };
+  const result = await createAndDispatchPayout({
+    merchantUserId,
+    apiKeyId: apiKey.id,
+    idempotencyKey: randomUUID(),
+    merchantReference: null,
+    amountMinor: 300,
+    countryCode: "ci",
+    operatorId: "mtn-ci",
+    currency: "XOF",
+    feePayer: "merchant",
+    beneficiaryPhone: "+2250102030405",
+    beneficiaryName: null,
+    configuration,
+    feePercent: 0,
+    pricingVersion: 1,
+    feeMinor: 0,
+    totalDebitMinor: 300,
+    beneficiaryAmountMinor: 300,
+  }).finally(() => {
+    globalThis.fetch = savedFetch;
+    for (const [key, value] of Object.entries(savedEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  assert.equal(result.kind, "created");
+
+  let payout = (await owner.query(`SELECT id,status,failure_code,reservation_state,final_confirmation_id
+    FROM sf_payout_requests WHERE merchant_user_id=$1`, [merchantUserId])).rows[0];
+  assert.equal(payout.failure_code, "settlement_balance_unavailable", JSON.stringify({
+    payout,
+    providerCalls,
+    events: (await owner.query(
+      "SELECT from_status,to_status,reason_code FROM sf_payout_state_events WHERE payout_request_id=$1",
+      [payout.id],
+    )).rows,
+  }));
+  assert.equal(payout.status, "uncertain");
+  assert.equal(payout.reservation_state, "active");
+  assert.equal(payout.final_confirmation_id, null);
+  assert.equal((await owner.query("SELECT count(*) FROM sf_payout_confirmations WHERE payout_request_id=$1",
+    [payout.id])).rows[0].count, "0");
+  assert.equal((await owner.query("SELECT count(*) FROM sf_wallet_ledger WHERE user_id=$1 AND idempotency_key LIKE 'payout:%'",
+    [merchantUserId])).rows[0].count, "0");
+  assert.equal((await owner.query(`SELECT count(*) FROM sf_payout_state_events
+    WHERE payout_request_id=$1 AND reason_code='settlement_balance_unavailable'`, [payout.id])).rows[0].count, "1");
+
+  await owner.query("UPDATE sf_wallets SET balance_minor=500 WHERE user_id=$1", [merchantUserId]);
+  process.env.NODE_ENV = "production";
+  process.env.SENDFLOW_DATABASE_TARGET = "production";
+  process.env.FEEXPAY_EXECUTION_HOST = "plesk";
+  process.env.FEEXPAY_MODE = "live";
+  process.env.FEEXPAY_API_KEY = "fixture-provider-key";
+  process.env.FEEXPAY_SHOP_ID = "fixture-provider-shop";
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === `/api/payouts/status/public/${providerReference}` && init?.method === "GET") {
+      return new Response(JSON.stringify({
+        reference: providerReference, status: "SUCCESSFUL", amount: 300,
+        phoneNumber: "2250102030405",
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    throw new Error("Unexpected provider request during isolated payout recovery");
+  };
+  try {
+    await reconcilePayout(payout.id, true);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [key, value] of Object.entries(savedEnvironment)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  payout = (await owner.query(`SELECT status,failure_code,reservation_state,final_confirmation_id,ledger_entry_id
+    FROM sf_payout_requests WHERE id=$1`, [payout.id])).rows[0];
+  assert.equal(payout.status, "succeeded");
+  assert.equal(payout.failure_code, null);
+  assert.equal(payout.reservation_state, "consumed");
+  assert.ok(payout.final_confirmation_id);
+  assert.ok(payout.ledger_entry_id);
+  assert.equal(Number((await owner.query("SELECT balance_minor FROM sf_wallets WHERE user_id=$1",
+    [merchantUserId])).rows[0].balance_minor), 200);
+  assert.equal((await owner.query("SELECT count(*) FROM sf_wallet_ledger WHERE id=$1",
+    [payout.ledger_entry_id])).rows[0].count, "1");
 });
 test("SQL idempotency and audit are atomic, including altered replays and rollback", async () => {
   const input = adjustment({ expectedBalanceMinor: 99, amountMinor: 2 });

@@ -47,13 +47,14 @@ export function resolveVerifiedFinalStatus(
   if (receipt.reference !== expectedReference ||
     createSensitiveDataLookupIndex(expectedReference, "provider-reference") !==
       attempt.executionReferenceHash) return false;
-  const phone = decryptSensitiveData(payout.beneficiaryPhoneEncrypted, "payout-beneficiary-phone", {
+  const expectedPhone = decryptSensitiveData(payout.beneficiaryPhoneEncrypted, "payout-beneficiary-phone", {
     authenticatedContext: payout.id,
-  }).replace(/\D/g, "");
+  });
+  const phoneDigits = expectedPhone.replace(/\D/g, "");
   // Official v2 payout status includes phoneNumber, but omits currency.
   // Currency omission is permitted only for the server-bound XOF channel above.
-  if (receipt.phoneNumber !== phone ||
-    createSensitiveDataLookupIndex(phone, "payout-beneficiary-phone") !==
+  if (receipt.phoneNumber !== phoneDigits ||
+    createSensitiveDataLookupIndex(expectedPhone, "payout-beneficiary-phone") !==
       payout.beneficiaryPhoneHash) return false;
   const expected = {
     executionReferenceHash: attempt.executionReferenceHash,

@@ -332,6 +332,26 @@ async function settlePayout(
     const [wallet] = await tx.select().from(walletsTable)
       .where(eq(walletsTable.id, payout.walletId)).for("update").limit(1);
     if (!wallet) throw new Error("Payout settlement wallet is missing");
+    if (receipt.status === "SUCCESSFUL" && wallet.balanceMinor < payout.totalDebitMinor) {
+      // Do not create the one immutable final proof until the debit can settle.
+      // Keep the reservation active and let a later authenticated status check
+      // reconcile it after the balance issue is resolved.
+      const alreadyAlerted = payout.status === "uncertain"
+        && payout.failureCode === "settlement_balance_unavailable";
+      await tx.update(payoutAttemptsTable).set({ status: "uncertain", updatedAt: new Date() })
+        .where(eq(payoutAttemptsTable.id, attempt.id));
+      const now = new Date();
+      const [flagged] = await tx.update(payoutRequestsTable).set({
+        status: "uncertain",
+        failureCode: "settlement_balance_unavailable",
+        updatedAt: now,
+      }).where(eq(payoutRequestsTable.id, payout.id)).returning();
+      if (!flagged) throw new Error("Payout reconciliation alert was not recorded");
+      if (!alreadyAlerted) {
+        await insertStateEvent(tx, flagged, payout.status, "uncertain", "settlement_balance_unavailable");
+      }
+      return !alreadyAlerted;
+    }
     const now = new Date();
     const finalStatus = receipt.status === "SUCCESSFUL" ? "succeeded" : "failed";
     const proofEvidence = JSON.stringify({
@@ -368,21 +388,6 @@ async function settlePayout(
       verifiedAt: now,
     }).returning({ id: payoutConfirmationsTable.id });
     if (!proof) throw new Error("Payout settlement evidence was not recorded");
-
-    if (receipt.status === "SUCCESSFUL" && wallet.balanceMinor < payout.totalDebitMinor) {
-      // Preserve the verified success and the hold. Never manufacture a debit,
-      // mark failed, release the reservation or dispatch the payout again.
-      await tx.update(payoutAttemptsTable).set({ status: "uncertain", updatedAt: now })
-        .where(eq(payoutAttemptsTable.id, attempt.id));
-      const [flagged] = await tx.update(payoutRequestsTable).set({
-        status: "uncertain",
-        failureCode: "settlement_balance_unavailable",
-        updatedAt: now,
-      }).where(eq(payoutRequestsTable.id, payout.id)).returning();
-      if (!flagged) throw new Error("Payout reconciliation alert was not recorded");
-      await insertStateEvent(tx, flagged, payout.status, "uncertain", "settlement_balance_unavailable");
-      return true;
-    }
 
     let ledgerEntryId: string | null = null;
     if (finalStatus === "succeeded") {
@@ -469,7 +474,6 @@ export async function reconcilePayout(payoutId: string, force = false) {
   const [payout] = await db.select().from(payoutRequestsTable)
     .where(eq(payoutRequestsTable.id, payoutId)).limit(1);
   if (!payout || !["processing", "uncertain"].includes(payout.status) ||
-    payout.failureCode === "settlement_balance_unavailable" ||
     !payout.executionReferenceEncrypted || !payout.executionReferenceHash) return;
   if (!force && Date.now() - payout.updatedAt.getTime() < 5_000) return;
   const [attempt] = await db.select().from(payoutAttemptsTable)

@@ -35,15 +35,20 @@ const verified = {
   reference: providerReference,
   status: "SUCCESSFUL",
   amountMinor: 9_800,
+  phoneNumber: "2250102030405",
   verifiedStatusOperation: "payout",
 };
 
-test("payout completion needs the authenticated exact reference, amount, operation and channel", () => {
+test("payout completion needs the authenticated exact reference, amount, phone, operation and channel", () => {
   assert.equal(resolveVerifiedFinalStatus(payout, attempt, verified), true);
+  // FeexPay's public v2 status example has no currency. Accept its omission
+  // only because the server-selected operator channel is XOF.
+  assert.equal(resolveVerifiedFinalStatus(payout, attempt, { ...verified, currency: undefined }), true);
   assert.equal(resolveVerifiedFinalStatus(payout, attempt, { ...verified, status: "PENDING" }), false);
   assert.equal(resolveVerifiedFinalStatus(payout, attempt, { ...verified, amountMinor: 9_799 }), false);
   assert.equal(resolveVerifiedFinalStatus(payout, attempt, { ...verified, currency: "XAF" }), false);
   assert.equal(resolveVerifiedFinalStatus(payout, attempt, { ...verified, reference: "FEEXPAYREF654321" }), false);
+  assert.equal(resolveVerifiedFinalStatus(payout, attempt, { ...verified, phoneNumber: undefined }), false);
   assert.equal(resolveVerifiedFinalStatus(payout, attempt, {
     ...verified, phoneNumber: "2250102030406",
   }), false);
@@ -55,6 +60,18 @@ test("payout completion needs the authenticated exact reference, amount, operati
     ...attempt,
     executionReferenceHash: createSensitiveDataLookupIndex("another-reference", "provider-reference"),
   }, verified), false);
+  assert.equal(resolveVerifiedFinalStatus({
+    ...payout,
+    beneficiaryPhoneHash: createSensitiveDataLookupIndex("+2250102030406", "payout-beneficiary-phone"),
+  }, attempt, verified), false);
+  assert.equal(resolveVerifiedFinalStatus({
+    ...payout,
+    countryCode: "cg",
+    operatorId: "mtn-cg",
+  }, { ...attempt, expectedExecutionChannelId: "mtn-cg" }, {
+    ...verified,
+    phoneNumber: "2420102030405",
+  }), false);
 });
 
 test.after(() => {

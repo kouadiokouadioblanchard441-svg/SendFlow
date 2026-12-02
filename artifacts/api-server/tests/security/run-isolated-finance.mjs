@@ -381,6 +381,9 @@ try {
       export { createAdminOperatorLogoRoutes } from "./src/routes/admin-operator-logos";
       export { pool } from "@workspace/db";
       export { executeAdminWalletAdjustment } from "./src/services/wallet-adjustment";
+      export { createAndDispatchPayout, reconcilePayout } from "./src/services/payout-execution";
+      export { payoutReservationError } from "./src/services/payout-errors";
+      export { resolveVerifiedFinalStatus } from "./src/services/payout-settlement-verification";
       export { consumeTransferQuoteQuota } from "./src/data/transfer-quote-quota";
       export { getAccountLimitSnapshot } from "./src/lib/account-limit";
       export { hashCustomerSessionToken } from "./src/lib/customer-auth-crypto";
