@@ -14,10 +14,10 @@ personnelles ni écriture. Les résultats actuels et les limites sont détaillé
 
 | Priorité | Constat | Statut |
 |---|---|---|
-| Moyenne | Un dépassement concurrent des réservations payout est bloqué par la base, mais renvoyé au marchand comme une indisponibilité (503) | Confirmé par lecture de code |
+| Moyenne | Un dépassement concurrent des réservations payout est bloqué par la base, mais renvoyé au marchand comme une indisponibilité (503) | Corrigé et testé isolément |
 | Moyenne | Un paiement LinkFlow encaissé peut rester « incertain » sans crédit si le compte bénéficiaire devient inactif ou non vérifié entre la demande et la confirmation | Confirmé par lecture de code ; procédure de rapprochement à vérifier |
-| Moyenne | La vérification d’un versement accepte une réponse fournisseur sans devise ni téléphone | Confirmé par lecture de code |
-| Faible | Un versement confirmé par le fournisseur reste « processing » sans alerte si le solde ne couvre plus le débit | Confirmé par lecture de code ; rendu improbable par les triggers |
+| Moyenne | La vérification d’un versement accepte une réponse fournisseur sans devise ni téléphone | Corrigé et testé isolément |
+| Faible | Un versement confirmé par le fournisseur reste « processing » sans alerte si le solde ne couvre plus le débit | Corrigé et testé isolément ; migration de contrainte à appliquer avant déploiement |
 | Faible | Dépendances vulnérables : `tar`, `glob`, `minimatch` | Outillage Capacitor (dev) ; `minimatch` via `archiver` côté serveur, motifs non contrôlés par l’utilisateur |
 | Info | 7 alertes SAST « critiques » d’injection SQL, 2 moyennes, 1 alerte de confidentialité | Faux positifs (détails §5) |
 
@@ -78,31 +78,32 @@ Aucune vulnérabilité critique ou élevée exploitable n’a été démontrée.
 ## 5. Constats détaillés
 
 ### M1 — Erreur 503 au lieu d’un refus explicite en cas de dépassement concurrent
-`routes/developer-payouts.ts` vérifie le solde disponible avant la transaction ; la
-transaction `preparePayout` ne revérifie pas le disponible et s’appuie sur le trigger, dont
-l’erreur `23514` est capturée par `sendPayoutError` comme une panne (503). Le marchand peut
-réessayer en croyant à une indisponibilité.
-**Correction** : revérifier le disponible dans la transaction après verrouillage du
-portefeuille, et convertir `23514 Insufficient unreserved wallet funds` en 422/409.
+Le défaut initial est corrigé : `preparePayout` recalcule les réservations après verrouillage
+du compte et du portefeuille. La violation précise `23514 Insufficient unreserved wallet funds`
+est convertie en refus HTTP 422, avec un message expliquant que des fonds peuvent déjà être
+réservés. Le contrôle concurrence/refus est couvert par le test financier isolé.
 
 ### M2 — Paiement encaissé laissé « incertain »
 `retryWalletSettlement` passe l’intent en `uncertain` si, au moment du règlement, le compte
 n’est plus actif, le téléphone n’est plus vérifié, le portefeuille est inactif, ou si le
 plafond d’utilisation est atteint. L’argent est encaissé sans crédit.
-**Correction** : file de rapprochement administrateur pour ces intents, alerte, et décision
-explicite (crédit ou remboursement) journalisée.
+**À traiter séparément** : file de rapprochement administrateur pour ces intents, alerte, et
+décision explicite (crédit ou remboursement) journalisée.
 
 ### M3 — Champs facultatifs dans la preuve de versement
-`resolveVerifiedFinalStatus` accepte une réponse sans `currency` ou sans `phoneNumber`, et la
-comparaison du compte d’exécution reprend la valeur attendue (le contrôle réel est fait avant,
-dans `reconcilePayout`).
-**Correction** : exiger devise et téléphone si l’API FeexPay les renvoie toujours ; sinon,
-documenter l’exception et la couvrir par un test.
+Le téléphone doit maintenant correspondre exactement au numéro bénéficiaire normalisé.
+La réponse de statut FeexPay v2 documentée ne fournit pas la devise : son absence n’est
+acceptée que pour le canal XOF choisi côté serveur; une autre devise est refusée. Les cas
+sans téléphone, avec téléphone différent, et sans devise sur un canal XOF sont testés.
 
 ### F1 — Versement confirmé sans débit
-Dans `settlePayout`, si le fournisseur confirme mais que le solde est inférieur au débit, la
-fonction sort sans trace. Les triggers de plancher rendent ce cas improbable.
-**Correction** : marquer le versement « à rapprocher » et alerter.
+Si le fournisseur confirme mais que le solde ne couvre pas le débit, le versement passe
+maintenant à `uncertain`, conserve sa réservation, enregistre l’événement et déclenche une
+alerte dans le panneau administrateur; aucun reçu final ni débit n’est écrit. Une nouvelle
+vérification authentifiée peut finaliser une seule fois le versement quand le solde le permet.
+La contrainte SQL autorise ce code d’alerte via la migration additive
+`2026-12-03-payout-settlement-reconciliation.sql`. Cette migration n’a pas été exécutée sur
+Supabase et doit être appliquée après validation de la cible, avant le déploiement du code.
 
 ### F2 — Dépendances
 - `tar@7.5.22`, `glob@14.0.3`, `minimatch@11.0.3` via `@capacitor/cli` (dépendance de
@@ -132,7 +133,7 @@ via override pnpm, puis relancer les builds.
 | `test:sensitive-data-crypto` | 17/17 |
 | `test:log-safety` | 3/3 |
 | `test:wallet-integrity` | 3/3 |
-| `test:finance:isolated` (PostgreSQL jetable, socket privé) | 41/41 |
+| `test:finance:isolated` (PostgreSQL jetable, socket privé) | 43/43 |
 | `test:payment-links:isolated` | 14/14 |
 | `test:payment-structures` | 27/27 |
 | `test:routes:isolated` | 276/277, 1 ignoré (distribution Plesk absente) |
@@ -140,8 +141,9 @@ via override pnpm, puis relancer les builds.
 
 ## 7. Points non vérifiés
 
-- État réel de la base Supabase (triggers installés, rôles, droits, données de limites) :
-  projet en pause pendant l’audit.
+- Équivalence complète de la base Supabase avec le schéma (triggers installés, rôles, droits,
+  données de limites) : les lectures de métadonnées sont résumées au §9, mais aucun scénario
+  financier n’a été exécuté sur la base réelle.
 - Comportement réel des API FeexPay/PayDunya (format exact des réponses de statut).
 - Test d’intrusion dynamique (Strix) : non lancé sans votre accord, car il nécessite soit un
   envoi du code à un service externe, soit l’exécution d’agents contre l’application.
@@ -149,11 +151,11 @@ via override pnpm, puis relancer les builds.
 
 ## 8. Corrections recommandées (ordre)
 
-1. M1 — refus explicite et revérification du solde dans la transaction de versement.
-2. M2 — rapprochement administrateur des paiements encaissés non crédités.
-3. M3 et F1 — preuve de versement plus stricte et alerte sur versement non débité.
-4. F2 — mise à jour des dépendances.
-5. Rejouer les contrôles de schéma en lecture seule sur la base réelle une fois réactivée.
+1. M1, M3 et F1 sont corrigés dans le code et couverts par les tests isolés; appliquer la
+   migration payout ciblée à Supabase après confirmation explicite de la base cible.
+2. M2 — rapprochement administrateur des paiements encaissés non crédités (travail distinct).
+3. F2 — mise à jour des dépendances.
+4. Rejouer les contrôles de schéma en lecture seule sur la base réelle.
 
 ## 9. Vérification après restauration de Supabase
 
@@ -229,7 +231,7 @@ via override pnpm, puis relancer les builds.
 | Prérequis CSRF et proxy de fichiers de la commande routes | 14/14 |
 | Authentification | 52/52 |
 | Sécurité | 49/49 |
-| Finance avec PostgreSQL temporaire | 41/41 |
+| Finance avec PostgreSQL temporaire | 43/43, dont refus de solde réservé et rapprochement de versement |
 | LinkFlow avec PostgreSQL temporaire | 14/14 |
 | Frontières des secrets | 16/16 |
 | Journaux expurgés | 3/3 |

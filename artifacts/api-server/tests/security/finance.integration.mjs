@@ -65,7 +65,6 @@ const {
   createAndDispatchPayout,
   reconcilePayout,
   payoutReservationError,
-  resolveVerifiedFinalStatus,
 } = runtime;
 const tokens = {}, transactions = {};
 let server, logoServer;
@@ -762,14 +761,11 @@ test("confirmed payout with an unavailable debit enters visible reconciliation a
 
   let payout = (await owner.query(`SELECT id,status,failure_code,reservation_state,final_confirmation_id
     FROM sf_payout_requests WHERE merchant_user_id=$1`, [merchantUserId])).rows[0];
-  assert.equal(payout.failure_code, "settlement_balance_unavailable", JSON.stringify({
-    payout,
-    providerCalls,
-    events: (await owner.query(
-      "SELECT from_status,to_status,reason_code FROM sf_payout_state_events WHERE payout_request_id=$1",
-      [payout.id],
-    )).rows,
-  }));
+  assert.equal(payout.failure_code, "settlement_balance_unavailable");
+  assert.deepEqual(providerCalls, [
+    { method: "POST", path: "/api/payouts/public/mtn_ci" },
+    { method: "GET", path: `/api/payouts/status/public/${providerReference}` },
+  ]);
   assert.equal(payout.status, "uncertain");
   assert.equal(payout.reservation_state, "active");
   assert.equal(payout.final_confirmation_id, null);

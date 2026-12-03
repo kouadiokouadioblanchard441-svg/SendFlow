@@ -111,7 +111,7 @@ export const payoutRequestsTable = pgTable("sf_payout_requests", {
     OR (${table.reservationState} = 'consumed' AND ${table.status} = 'succeeded')
     OR (${table.reservationState} = 'released' AND ${table.status} IN ('rejected','failed','cancelled'))
   `),
-  failureCodeCheck: check("sf_payout_requests_failure_code_check", sql`${table.failureCode} IS NULL OR ${table.failureCode} IN ('merchant_rejected','admin_rejected','execution_rejected','execution_failed','insufficient_funds','daily_limit_exceeded','execution_unavailable')`),
+  failureCodeCheck: check("sf_payout_requests_failure_code_check", sql`${table.failureCode} IS NULL OR ${table.failureCode} IN ('merchant_rejected','admin_rejected','execution_rejected','execution_failed','insufficient_funds','daily_limit_exceeded','execution_unavailable','settlement_balance_unavailable')`),
   executionReferencePairCheck: check("sf_payout_requests_execution_reference_pair_check", sql`
     (${table.executionReferenceEncrypted} IS NULL AND ${table.executionReferenceHash} IS NULL)
     OR (${table.executionReferenceEncrypted} ~ '^sfenc-v2\\.[A-Za-z0-9_-]{1,32}\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]+$'

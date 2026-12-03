@@ -346,6 +346,23 @@ try {
   const payoutMigration = readFileSync(join(root, "lib/db/migrations/2026-11-08-payout-schema-additive.sql"), "utf8");
   await owner.query(payoutMigration);
   await owner.query(payoutMigration);
+  await owner.query(`ALTER TABLE public.sf_payout_requests
+    DROP CONSTRAINT sf_payout_requests_failure_code_check;
+    ALTER TABLE public.sf_payout_requests
+      ADD CONSTRAINT sf_payout_requests_failure_code_check CHECK (
+        failure_code IS NULL OR failure_code IN (
+          'merchant_rejected','admin_rejected','execution_rejected','execution_failed',
+          'insufficient_funds','daily_limit_exceeded','execution_unavailable'
+        )
+      )`);
+  const payoutReconciliationMigration = readFileSync(join(root,
+    "lib/db/migrations/2026-12-03-payout-settlement-reconciliation.sql"), "utf8");
+  await owner.query(payoutReconciliationMigration);
+  await owner.query(payoutReconciliationMigration);
+  const payoutFailureConstraint = await owner.query(`SELECT pg_get_constraintdef(oid) AS definition
+    FROM pg_constraint WHERE conname='sf_payout_requests_failure_code_check'
+      AND conrelid='public.sf_payout_requests'::regclass`);
+  assert.match(payoutFailureConstraint.rows[0].definition, /settlement_balance_unavailable/);
   const reservationTotalsMigration = readFileSync(join(root,
     "lib/db/migrations/2026-11-09-wallet-reservation-totals.sql"), "utf8");
   await owner.query(reservationTotalsMigration);
@@ -383,7 +400,6 @@ try {
       export { executeAdminWalletAdjustment } from "./src/services/wallet-adjustment";
       export { createAndDispatchPayout, reconcilePayout } from "./src/services/payout-execution";
       export { payoutReservationError } from "./src/services/payout-errors";
-      export { resolveVerifiedFinalStatus } from "./src/services/payout-settlement-verification";
       export { consumeTransferQuoteQuota } from "./src/data/transfer-quote-quota";
       export { getAccountLimitSnapshot } from "./src/lib/account-limit";
       export { hashCustomerSessionToken } from "./src/lib/customer-auth-crypto";
