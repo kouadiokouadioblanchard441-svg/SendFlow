@@ -143,7 +143,10 @@ export async function creditConfirmedLinkFlowPayment(
 ) {
   return db.transaction(async (tx) => {
     const [mapping] = await tx
-      .select()
+      .select({
+        paymentLinkId: customerPaymentLinkAttemptsTable.paymentLinkId,
+        intentId: customerPaymentLinkAttemptsTable.intentId,
+      })
       .from(customerPaymentLinkAttemptsTable)
       .where(eq(customerPaymentLinkAttemptsTable.intentId, paymentIntentId))
       .for("update")
@@ -160,17 +163,34 @@ export async function creditConfirmedLinkFlowPayment(
 
     const stableIdempotencyKey = `payment:${intent.id}:credit`;
     if (intent.state === "succeeded" && intent.ledgerEntryId) {
+      const [transaction] = await tx
+        .select({ userId: transactionsTable.userId, status: transactionsTable.status })
+        .from(transactionsTable)
+        .where(eq(transactionsTable.id, intent.transactionId))
+        .limit(1);
       const [existing] = await tx
         .select()
         .from(walletLedgerTable)
         .where(eq(walletLedgerTable.id, intent.ledgerEntryId))
         .limit(1);
+      const [existingWallet] = existing
+        ? await tx.select({
+          userId: walletsTable.userId,
+          currency: walletsTable.currency,
+        }).from(walletsTable).where(eq(walletsTable.id, existing.walletId)).limit(1)
+        : [];
       if (
-        !existing
+        !transaction
+        || transaction.status !== "succeeded"
+        || !existing
         || existing.idempotencyKey !== stableIdempotencyKey
+        || existing.userId !== transaction.userId
         || existing.direction !== "credit"
         || existing.amountMinor !== intent.recipientTotalMinor
         || existing.currency !== intent.currency
+        || !existingWallet
+        || existingWallet.userId !== transaction.userId
+        || existingWallet.currency !== intent.currency
       ) {
         throw new LinkFlowReconciliationError(409, "Existing payment credit does not match its confirmed amount");
       }
@@ -313,7 +333,7 @@ export async function creditConfirmedLinkFlowPayment(
         balanceBeforeMinor,
         balanceAfterMinor,
         currency: intent.currency,
-        reason: `Paiement LinkFlow confirmé ${attempt.operationReference}: ${reason}`,
+        reason,
         adminUserId,
         idempotencyKey: stableIdempotencyKey,
       })

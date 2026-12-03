@@ -211423,7 +211423,7 @@ var payoutRequestsTable = pgTable("sf_payout_requests", {
     OR (${table.reservationState} = 'consumed' AND ${table.status} = 'succeeded')
     OR (${table.reservationState} = 'released' AND ${table.status} IN ('rejected','failed','cancelled'))
   `),
-  failureCodeCheck: check("sf_payout_requests_failure_code_check", sql`${table.failureCode} IS NULL OR ${table.failureCode} IN ('merchant_rejected','admin_rejected','execution_rejected','execution_failed','insufficient_funds','daily_limit_exceeded','execution_unavailable')`),
+  failureCodeCheck: check("sf_payout_requests_failure_code_check", sql`${table.failureCode} IS NULL OR ${table.failureCode} IN ('merchant_rejected','admin_rejected','execution_rejected','execution_failed','insufficient_funds','daily_limit_exceeded','execution_unavailable','settlement_balance_unavailable')`),
   executionReferencePairCheck: check("sf_payout_requests_execution_reference_pair_check", sql`
     (${table.executionReferenceEncrypted} IS NULL AND ${table.executionReferenceHash} IS NULL)
     OR (${table.executionReferenceEncrypted} ~ '^sfenc-v2\\.[A-Za-z0-9_-]{1,32}\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]+$'
@@ -215515,6 +215515,67 @@ var ListAdminTransactionsResponse = object({
   "pageSize": int(),
   "total": int()
 });
+var listAdminLinkFlowReconciliationQueryPageDefault = 1;
+var listAdminLinkFlowReconciliationQueryPageMax = 1e3;
+var listAdminLinkFlowReconciliationQueryPageSizeDefault = 20;
+var listAdminLinkFlowReconciliationQueryPageSizeMax = 50;
+var ListAdminLinkFlowReconciliationQueryParams = object({
+  "page": coerce_exports.number().int().min(1).max(listAdminLinkFlowReconciliationQueryPageMax).default(listAdminLinkFlowReconciliationQueryPageDefault),
+  "pageSize": coerce_exports.number().int().min(1).max(listAdminLinkFlowReconciliationQueryPageSizeMax).default(listAdminLinkFlowReconciliationQueryPageSizeDefault)
+});
+var listAdminLinkFlowReconciliationResponseItemsItemAmountMinorMax = 9007199254740991;
+var listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMin = 0;
+var listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMax = 9007199254740991;
+var listAdminLinkFlowReconciliationResponseItemsItemCreditMinorMax = 9007199254740991;
+var listAdminLinkFlowReconciliationResponseItemsItemUsageCountMin = 0;
+var ListAdminLinkFlowReconciliationResponse = object({
+  "items": array(object({
+    "paymentIntentId": uuid3(),
+    "transactionId": uuid3(),
+    "paymentLinkId": uuid3(),
+    "merchantUserId": string2(),
+    "merchantName": string2(),
+    "paymentLinkName": string2().nullable(),
+    "reference": string2(),
+    "amountMinor": int().min(1).max(listAdminLinkFlowReconciliationResponseItemsItemAmountMinorMax),
+    "feeMinor": int().min(listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMin).max(listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMax),
+    "creditMinor": int().min(1).max(listAdminLinkFlowReconciliationResponseItemsItemCreditMinorMax),
+    "currency": _enum2(["XOF", "XAF"]),
+    "providerCode": string2(),
+    "createdAt": coerce_exports.date(),
+    "blocker": _enum2(["merchant_inactive", "phone_unverified", "wallet_inactive", "link_limit_reached", "wallet_currency_mismatch", "wallet_missing", "review_required"]),
+    "accountStatus": _enum2(["active", "suspended", "deleted"]),
+    "phoneVerified": boolean3(),
+    "walletStatus": union2([literal("active"), literal("locked"), literal("closed"), literal(null)]).nullable(),
+    "usageCount": int().min(listAdminLinkFlowReconciliationResponseItemsItemUsageCountMin),
+    "maximumUses": int().min(1).nullable()
+  })),
+  "page": int(),
+  "pageSize": int(),
+  "total": int()
+});
+var CreditAdminLinkFlowReconciliationParams = object({
+  "paymentIntentId": uuid3()
+});
+var creditAdminLinkFlowReconciliationBodyReasonMin = 10;
+var creditAdminLinkFlowReconciliationBodyReasonMax = 500;
+var creditAdminLinkFlowReconciliationBodyReasonRegExp = new RegExp("^(\\s*\\S){10,}\\s*$");
+var CreditAdminLinkFlowReconciliationBody = object({
+  "reason": string2().min(creditAdminLinkFlowReconciliationBodyReasonMin).max(creditAdminLinkFlowReconciliationBodyReasonMax).regex(creditAdminLinkFlowReconciliationBodyReasonRegExp),
+  "confirmation": _enum2(["CREDITER"])
+});
+var creditAdminLinkFlowReconciliationResponseCreditMinorMax = 9007199254740991;
+var creditAdminLinkFlowReconciliationResponseBalanceBeforeMinorMax = 9007199254740991;
+var creditAdminLinkFlowReconciliationResponseBalanceAfterMinorMax = 9007199254740991;
+var CreditAdminLinkFlowReconciliationResponse = object({
+  "paymentIntentId": uuid3(),
+  "ledgerEntryId": uuid3(),
+  "creditMinor": int().max(creditAdminLinkFlowReconciliationResponseCreditMinorMax),
+  "currency": _enum2(["XOF", "XAF"]),
+  "balanceBeforeMinor": int().max(creditAdminLinkFlowReconciliationResponseBalanceBeforeMinorMax),
+  "balanceAfterMinor": int().max(creditAdminLinkFlowReconciliationResponseBalanceAfterMinorMax),
+  "duplicate": boolean3()
+});
 var GetAdminTransactionParams = object({
   "transactionId": uuid3()
 });
@@ -216593,12 +216654,223 @@ async function getAccountLimitSnapshot(userId, now = /* @__PURE__ */ new Date())
   };
 }
 
+// src/services/linkflow-payment-reconciliation.ts
+var linkFlowQueueFilter = and(
+  eq(paymentIntentsTable.kind, "deposit"),
+  eq(paymentIntentsTable.state, "uncertain"),
+  isNull(paymentIntentsTable.ledgerEntryId),
+  eq(transactionsTable.status, "pending"),
+  eq(paymentAttemptsTable.direction, "payin"),
+  eq(paymentAttemptsTable.status, "succeeded"),
+  eq(paymentConfirmationsTable.providerStatus, "succeeded"),
+  eq(customerPaymentLinksTable.source, "linkflow"),
+  eq(customerPaymentLinksTable.userId, transactionsTable.userId)
+);
+var LinkFlowReconciliationError = class extends Error {
+  constructor(statusCode, message) {
+    super(message);
+    this.statusCode = statusCode;
+    this.name = "LinkFlowReconciliationError";
+  }
+  statusCode;
+};
+async function listAdminLinkFlowReconciliation(page, pageSize) {
+  const offset = (page - 1) * pageSize;
+  const [total] = await db.select({ value: count() }).from(paymentIntentsTable).innerJoin(transactionsTable, eq(transactionsTable.id, paymentIntentsTable.transactionId)).innerJoin(customerPaymentLinkAttemptsTable, eq(customerPaymentLinkAttemptsTable.intentId, paymentIntentsTable.id)).innerJoin(customerPaymentLinksTable, eq(customerPaymentLinksTable.id, customerPaymentLinkAttemptsTable.paymentLinkId)).innerJoin(paymentAttemptsTable, eq(paymentAttemptsTable.intentId, paymentIntentsTable.id)).innerJoin(
+    paymentConfirmationsTable,
+    and(
+      eq(paymentConfirmationsTable.id, paymentAttemptsTable.finalConfirmationId),
+      eq(paymentConfirmationsTable.attemptId, paymentAttemptsTable.id)
+    )
+  ).where(linkFlowQueueFilter);
+  const rows = await db.select({
+    paymentIntentId: paymentIntentsTable.id,
+    transactionId: transactionsTable.id,
+    paymentLinkId: customerPaymentLinksTable.id,
+    merchantUserId: transactionsTable.userId,
+    merchantName: customerPaymentLinkAttemptsTable.merchantName,
+    paymentLinkName: customerPaymentLinksTable.linkName,
+    reference: transactionsTable.reference,
+    amountMinor: paymentIntentsTable.amountMinor,
+    feeMinor: paymentIntentsTable.feeMinor,
+    creditMinor: paymentIntentsTable.recipientTotalMinor,
+    currency: paymentIntentsTable.currency,
+    providerCode: paymentIntentsTable.providerCode,
+    createdAt: transactionsTable.createdAt,
+    accountStatus: usersTable.status,
+    phoneVerified: usersTable.phoneVerifiedAt,
+    walletId: walletsTable.id,
+    walletCurrency: walletsTable.currency,
+    walletStatus: walletsTable.status,
+    usageCount: customerPaymentLinksTable.usageCount,
+    maximumUses: customerPaymentLinksTable.maximumUses
+  }).from(paymentIntentsTable).innerJoin(transactionsTable, eq(transactionsTable.id, paymentIntentsTable.transactionId)).innerJoin(usersTable, eq(usersTable.id, transactionsTable.userId)).innerJoin(customerPaymentLinkAttemptsTable, eq(customerPaymentLinkAttemptsTable.intentId, paymentIntentsTable.id)).innerJoin(customerPaymentLinksTable, eq(customerPaymentLinksTable.id, customerPaymentLinkAttemptsTable.paymentLinkId)).innerJoin(paymentAttemptsTable, eq(paymentAttemptsTable.intentId, paymentIntentsTable.id)).innerJoin(
+    paymentConfirmationsTable,
+    and(
+      eq(paymentConfirmationsTable.id, paymentAttemptsTable.finalConfirmationId),
+      eq(paymentConfirmationsTable.attemptId, paymentAttemptsTable.id)
+    )
+  ).leftJoin(walletsTable, eq(walletsTable.userId, transactionsTable.userId)).where(linkFlowQueueFilter).orderBy(desc(transactionsTable.createdAt), desc(paymentIntentsTable.id)).limit(pageSize).offset(offset);
+  return {
+    items: rows.map((row) => ({
+      paymentIntentId: row.paymentIntentId,
+      transactionId: row.transactionId,
+      paymentLinkId: row.paymentLinkId,
+      merchantUserId: row.merchantUserId,
+      merchantName: row.merchantName,
+      paymentLinkName: row.paymentLinkName,
+      reference: row.reference,
+      amountMinor: row.amountMinor,
+      feeMinor: row.feeMinor,
+      creditMinor: row.creditMinor,
+      currency: row.currency,
+      providerCode: row.providerCode,
+      createdAt: row.createdAt,
+      blocker: !row.walletId ? "wallet_missing" : row.walletCurrency !== row.currency ? "wallet_currency_mismatch" : row.accountStatus !== "active" ? "merchant_inactive" : !row.phoneVerified ? "phone_unverified" : row.walletStatus !== "active" ? "wallet_inactive" : row.maximumUses !== null && row.usageCount >= row.maximumUses ? "link_limit_reached" : "review_required",
+      accountStatus: row.accountStatus,
+      phoneVerified: row.phoneVerified !== null,
+      walletStatus: row.walletStatus,
+      usageCount: row.usageCount,
+      maximumUses: row.maximumUses
+    })),
+    page,
+    pageSize,
+    total: Number(total?.value ?? 0)
+  };
+}
+async function creditConfirmedLinkFlowPayment(paymentIntentId, adminUserId, reason) {
+  return db.transaction(async (tx) => {
+    const [mapping] = await tx.select({
+      paymentLinkId: customerPaymentLinkAttemptsTable.paymentLinkId,
+      intentId: customerPaymentLinkAttemptsTable.intentId
+    }).from(customerPaymentLinkAttemptsTable).where(eq(customerPaymentLinkAttemptsTable.intentId, paymentIntentId)).for("update").limit(1);
+    const [intent] = await tx.select().from(paymentIntentsTable).where(eq(paymentIntentsTable.id, paymentIntentId)).for("update").limit(1);
+    if (!mapping || !intent || intent.kind !== "deposit") {
+      throw new LinkFlowReconciliationError(404, "Confirmed LinkFlow payment not found");
+    }
+    const stableIdempotencyKey = `payment:${intent.id}:credit`;
+    if (intent.state === "succeeded" && intent.ledgerEntryId) {
+      const [transaction2] = await tx.select({ userId: transactionsTable.userId, status: transactionsTable.status }).from(transactionsTable).where(eq(transactionsTable.id, intent.transactionId)).limit(1);
+      const [existing] = await tx.select().from(walletLedgerTable).where(eq(walletLedgerTable.id, intent.ledgerEntryId)).limit(1);
+      const [existingWallet] = existing ? await tx.select({
+        userId: walletsTable.userId,
+        currency: walletsTable.currency
+      }).from(walletsTable).where(eq(walletsTable.id, existing.walletId)).limit(1) : [];
+      if (!transaction2 || transaction2.status !== "succeeded" || !existing || existing.idempotencyKey !== stableIdempotencyKey || existing.userId !== transaction2.userId || existing.direction !== "credit" || existing.amountMinor !== intent.recipientTotalMinor || existing.currency !== intent.currency || !existingWallet || existingWallet.userId !== transaction2.userId || existingWallet.currency !== intent.currency) {
+        throw new LinkFlowReconciliationError(409, "Existing payment credit does not match its confirmed amount");
+      }
+      return {
+        paymentIntentId: intent.id,
+        ledgerEntryId: existing.id,
+        creditMinor: existing.amountMinor,
+        currency: existing.currency,
+        balanceBeforeMinor: existing.balanceBeforeMinor,
+        balanceAfterMinor: existing.balanceAfterMinor,
+        duplicate: true
+      };
+    }
+    if (intent.state !== "uncertain" || intent.ledgerEntryId) {
+      throw new LinkFlowReconciliationError(409, "Payment is not awaiting administrator credit");
+    }
+    const [attempt] = await tx.select().from(paymentAttemptsTable).where(and(
+      eq(paymentAttemptsTable.intentId, intent.id),
+      eq(paymentAttemptsTable.direction, "payin")
+    )).for("update").limit(1);
+    if (!attempt || attempt.status !== "succeeded" || !attempt.finalConfirmationId) {
+      throw new LinkFlowReconciliationError(409, "Provider confirmation is not complete");
+    }
+    const [confirmation] = await tx.select().from(paymentConfirmationsTable).where(and(
+      eq(paymentConfirmationsTable.id, attempt.finalConfirmationId),
+      eq(paymentConfirmationsTable.attemptId, attempt.id)
+    )).limit(1);
+    if (!confirmation || confirmation.providerStatus !== "succeeded" || !attempt.providerReferenceHash || confirmation.providerReferenceHash !== attempt.providerReferenceHash || confirmation.amountMinor !== attempt.amountMinor || confirmation.amountMinor !== intent.amountMinor || confirmation.currency !== attempt.currency || confirmation.currency !== intent.currency) {
+      throw new LinkFlowReconciliationError(409, "Provider confirmation does not match this payment");
+    }
+    const [transaction] = await tx.select().from(transactionsTable).where(eq(transactionsTable.id, intent.transactionId)).for("update").limit(1);
+    const [link] = await tx.select().from(customerPaymentLinksTable).where(eq(customerPaymentLinksTable.id, mapping.paymentLinkId)).for("update").limit(1);
+    if (!transaction || !link || transaction.status !== "pending" || transaction.kind !== "deposit" || transaction.userId !== link.userId || link.source !== "linkflow" || transaction.amountMinor !== intent.amountMinor || transaction.feeMinor !== intent.feeMinor || transaction.currency !== intent.currency || link.amountMinor !== intent.amountMinor || link.currency !== intent.currency || attempt.amountMinor !== intent.amountMinor || attempt.currency !== intent.currency) {
+      throw new LinkFlowReconciliationError(409, "Payment, transaction, and LinkFlow link do not match");
+    }
+    const [merchant] = await tx.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.id, transaction.userId)).for("update").limit(1);
+    const [wallet] = await tx.select().from(walletsTable).where(eq(walletsTable.userId, transaction.userId)).for("update").limit(1);
+    if (!merchant || !wallet) {
+      throw new LinkFlowReconciliationError(409, "Merchant wallet is unavailable; payment remains tracked");
+    }
+    if (wallet.currency !== intent.currency) {
+      throw new LinkFlowReconciliationError(409, "Merchant wallet currency does not match the confirmed payment");
+    }
+    const [alreadyCredited] = await tx.select().from(walletLedgerTable).where(eq(walletLedgerTable.idempotencyKey, stableIdempotencyKey)).limit(1);
+    if (alreadyCredited) {
+      throw new LinkFlowReconciliationError(409, "A payment ledger entry exists without a completed intent; manual review is required");
+    }
+    const balanceBeforeMinor = wallet.balanceMinor;
+    const balanceAfterMinor = balanceBeforeMinor + intent.recipientTotalMinor;
+    if (!Number.isSafeInteger(intent.recipientTotalMinor) || intent.recipientTotalMinor <= 0 || !Number.isSafeInteger(balanceBeforeMinor) || balanceBeforeMinor < 0 || !Number.isSafeInteger(balanceAfterMinor)) {
+      throw new LinkFlowReconciliationError(409, "Wallet balance cannot safely accept this payment");
+    }
+    const [approvedIdentity] = await tx.select({ id: customerIdentityRequestsTable.id }).from(customerIdentityRequestsTable).where(and(
+      eq(customerIdentityRequestsTable.userId, transaction.userId),
+      eq(customerIdentityRequestsTable.status, "approved")
+    )).limit(1);
+    const unverifiedReceivedAfterMinor = addUnverifiedIncomingAmount(
+      wallet.unverifiedReceivedMinor,
+      intent.recipientTotalMinor,
+      Boolean(approvedIdentity)
+    );
+    const [ledgerEntry] = await tx.insert(walletLedgerTable).values({
+      walletId: wallet.id,
+      userId: transaction.userId,
+      direction: "credit",
+      amountMinor: intent.recipientTotalMinor,
+      balanceBeforeMinor,
+      balanceAfterMinor,
+      currency: intent.currency,
+      reason,
+      adminUserId,
+      idempotencyKey: stableIdempotencyKey
+    }).returning();
+    if (!ledgerEntry) throw new Error("LinkFlow reconciliation credit was not recorded");
+    await tx.update(walletsTable).set({
+      balanceMinor: balanceAfterMinor,
+      unverifiedReceivedMinor: unverifiedReceivedAfterMinor,
+      updatedAt: /* @__PURE__ */ new Date()
+    }).where(eq(walletsTable.id, wallet.id));
+    await tx.update(paymentIntentsTable).set({
+      state: "succeeded",
+      ledgerEntryId: ledgerEntry.id,
+      updatedAt: /* @__PURE__ */ new Date()
+    }).where(eq(paymentIntentsTable.id, intent.id));
+    await tx.update(transactionsTable).set({ status: "succeeded", updatedAt: /* @__PURE__ */ new Date() }).where(eq(transactionsTable.id, transaction.id));
+    if (link.maximumUses === null || link.usageCount < link.maximumUses) {
+      await tx.update(customerPaymentLinksTable).set({ usageCount: link.usageCount + 1, updatedAt: /* @__PURE__ */ new Date() }).where(eq(customerPaymentLinksTable.id, link.id));
+    }
+    await recordAdminAudit({
+      adminUserId,
+      action: "credit_linkflow_reconciliation",
+      resourceType: "payment_intent",
+      resourceId: intent.id,
+      reason,
+      amountMinor: intent.recipientTotalMinor,
+      currency: intent.currency
+    }, tx);
+    return {
+      paymentIntentId: intent.id,
+      ledgerEntryId: ledgerEntry.id,
+      creditMinor: intent.recipientTotalMinor,
+      currency: intent.currency,
+      balanceBeforeMinor,
+      balanceAfterMinor,
+      duplicate: false
+    };
+  });
+}
+
 // src/routes/admin.ts
 var router2 = (0, import_express2.Router)();
 function getAdminUserId(req, permission = "read") {
   const session = adminSessionContext(req);
   if (!session) return { userId: null, status: 401, error: "Administrator authentication required" };
-  if (!/^\/(?:operator-pricing|operator-pricing-rates|operators(?:\/[^/]+(?:\/logo\/[^/]+)?)?|payment-limits|email-campaigns(?:\/.*)?|identity-verifications(?:\/.*)?|users\/[^/]+\/(?:suspend|restore|monthly-incoming-limit))\/?$/.test(req.path)) {
+  if (!/^\/(?:operator-pricing|operator-pricing-rates|operators(?:\/[^/]+(?:\/logo\/[^/]+)?)?|payment-limits|email-campaigns(?:\/.*)?|identity-verifications(?:\/.*)?|users\/[^/]+\/(?:suspend|restore|monthly-incoming-limit)|linkflow-reconciliation\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/credit)\/?$/iu.test(req.path)) {
     return { userId: null, status: 403, error: "Administrator permission does not authorize this operation" };
   }
   if (permission === "mutate" && !session.canMutate) {
@@ -216623,7 +216895,7 @@ function respondAdminAuthError(req, res, permission = "read") {
   return userId;
 }
 var adminUserReadPath = /^\/(?:users(?:\/[^/]+)?|developer-webhooks)\/?$/;
-var adminTransactionReadPath = /^\/transactions(?:\/[^/]+)?\/?$/;
+var adminTransactionReadPath = /^\/(?:transactions(?:\/[^/]+)?|linkflow-reconciliation)\/?$/;
 function respondAdminUserReadAuthError(req, res) {
   const session = adminSessionContext(req);
   if (!session) {
@@ -217149,6 +217421,34 @@ router2.get("/transactions", async (req, res) => {
     res.json(response);
   } catch (error62) {
     req.log.error({ err: error62 }, "Admin transaction list lookup failed");
+    res.status(503).json({ error: "Administrator storage unavailable" });
+  }
+});
+router2.get("/linkflow-reconciliation", async (req, res) => {
+  const adminUserId = respondAdminTransactionReadAuthError(req, res);
+  if (!adminUserId) return;
+  const parsedQuery = ListAdminLinkFlowReconciliationQueryParams.safeParse({
+    page: req.query.page,
+    pageSize: req.query.pageSize
+  });
+  if (!parsedQuery.success) {
+    res.status(400).json({ error: "Invalid reconciliation pagination" });
+    return;
+  }
+  try {
+    const response = ListAdminLinkFlowReconciliationResponse.parse(
+      await listAdminLinkFlowReconciliation(parsedQuery.data.page, parsedQuery.data.pageSize)
+    );
+    await recordAdminAudit({
+      adminUserId,
+      action: "view_linkflow_reconciliation",
+      resourceType: "payment_intent",
+      resourceId: "uncredited-linkflow-payments"
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(response);
+  } catch (error62) {
+    req.log.error({ err: error62 }, "Admin LinkFlow reconciliation lookup failed");
     res.status(503).json({ error: "Administrator storage unavailable" });
   }
 });
@@ -219514,7 +219814,7 @@ var AdminActionError = class extends Error {
   statusCode;
 };
 function actionErrorResponse(res, error62) {
-  if (error62 instanceof AdminActionError || error62 instanceof WalletAdjustmentError) {
+  if (error62 instanceof AdminActionError || error62 instanceof WalletAdjustmentError || error62 instanceof LinkFlowReconciliationError) {
     res.status(error62.statusCode).json({ error: error62.message });
     return;
   }
@@ -219715,6 +220015,39 @@ router9.post("/users/:userId/restore", (req, res) => {
 });
 router9.post("/users/:userId/delete", (req, res) => {
   void applyUserAction(req, res, "delete_user", req.body);
+});
+router9.post("/linkflow-reconciliation/:paymentIntentId/credit", async (req, res) => {
+  const adminUserId = respondAdminAuthError(req, res, "mutate");
+  if (!adminUserId) return;
+  if (!isTrustedOrigin(req)) {
+    res.status(403).json({ error: "Trusted request origin is required" });
+    return;
+  }
+  const parsedParams = CreditAdminLinkFlowReconciliationParams.safeParse(req.params);
+  const parsedBody = CreditAdminLinkFlowReconciliationBody.safeParse(req.body);
+  if (!parsedParams.success || !parsedBody.success || parsedBody.data.confirmation !== "CREDITER") {
+    res.status(400).json({ error: "Invalid LinkFlow credit request" });
+    return;
+  }
+  const reason = parsedBody.data.reason.trim();
+  if (reason.length < 10) {
+    res.status(400).json({ error: "A meaningful reason of at least 10 non-whitespace characters is required" });
+    return;
+  }
+  try {
+    const result = CreditAdminLinkFlowReconciliationResponse.parse(
+      await creditConfirmedLinkFlowPayment(parsedParams.data.paymentIntentId, adminUserId, reason)
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.json(result);
+  } catch (error62) {
+    if (error62 instanceof LinkFlowReconciliationError) {
+      actionErrorResponse(res, error62);
+      return;
+    }
+    req.log.error({ err: error62, paymentIntentId: parsedParams.data.paymentIntentId }, "Admin LinkFlow credit failed");
+    res.status(503).json({ error: "Administrator action storage unavailable" });
+  }
 });
 router9.post("/transactions/:transactionId/archive", async (req, res) => {
   const adminUserId = respondAdminAuthError(req, res, "mutate");
@@ -258373,7 +258706,7 @@ function assertPayoutWalletCanCover(availableBalanceMinor, totalDebitMinor) {
     throw new PayoutPolicyError(400, "Le montant total du versement est invalide.");
   }
   if (!Number.isSafeInteger(availableBalanceMinor) || availableBalanceMinor < totalDebitMinor) {
-    throw new PayoutPolicyError(422, "Le solde disponible SendFlow est insuffisant.");
+    throw new PayoutPolicyError(422, "Le solde disponible SendFlow est insuffisant, certains fonds peuvent d\xE9j\xE0 \xEAtre r\xE9serv\xE9s.");
   }
 }
 function normalizePayoutPhone(phoneNumber, country) {
@@ -258443,8 +258776,8 @@ function parseMinorTotal(value) {
   }
   return parsed;
 }
-async function loadMerchantPayoutWallet(userId) {
-  const [wallet] = await db.select({
+async function loadMerchantPayoutWallet(userId, database = db) {
+  const [wallet] = await database.select({
     id: walletsTable.id,
     balanceMinor: walletsTable.balanceMinor,
     currency: walletsTable.currency,
@@ -258491,17 +258824,20 @@ import { createHash as createHash10, randomBytes as randomBytes9, randomUUID as 
 
 // src/services/payout-settlement-verification.ts
 function resolveVerifiedFinalStatus(payout2, attempt, receipt) {
-  if (receipt.status === "PENDING" || !attempt.executionReferenceHash || !payout2.executionReferenceEncrypted || receipt.verifiedStatusOperation !== "payout" || receipt.amountMinor !== payout2.beneficiaryAmountMinor || receipt.currency !== void 0 && receipt.currency !== payout2.currency || feexpayChannelForOperator(payout2.countryCode, payout2.operatorId)?.id !== attempt.expectedExecutionChannelId) return false;
+  const channel = feexpayChannelForOperator(payout2.countryCode, payout2.operatorId);
+  const country = feexpayCountries.find((entry) => entry.countryCode === channel?.countryCode);
+  if (receipt.status === "PENDING" || !attempt.executionReferenceHash || !payout2.executionReferenceEncrypted || receipt.verifiedStatusOperation !== "payout" || receipt.amountMinor !== payout2.beneficiaryAmountMinor || payout2.currency !== "XOF" || country?.currency !== "XOF" || !channel?.payoutPath || receipt.currency !== void 0 && receipt.currency !== payout2.currency || channel.id !== attempt.expectedExecutionChannelId) return false;
   const expectedReference = decryptSensitiveData(
     payout2.executionReferenceEncrypted,
     "provider-reference",
     { authenticatedContext: payout2.id }
   );
   if (receipt.reference !== expectedReference || createSensitiveDataLookupIndex(expectedReference, "provider-reference") !== attempt.executionReferenceHash) return false;
-  const phone = decryptSensitiveData(payout2.beneficiaryPhoneEncrypted, "payout-beneficiary-phone", {
+  const expectedPhone = decryptSensitiveData(payout2.beneficiaryPhoneEncrypted, "payout-beneficiary-phone", {
     authenticatedContext: payout2.id
-  }).replace(/\D/g, "");
-  if (receipt.phoneNumber !== void 0 && receipt.phoneNumber !== phone) return false;
+  });
+  const phoneDigits = expectedPhone.replace(/\D/g, "");
+  if (receipt.phoneNumber !== phoneDigits || createSensitiveDataLookupIndex(expectedPhone, "payout-beneficiary-phone") !== payout2.beneficiaryPhoneHash) return false;
   const expected = {
     executionReferenceHash: attempt.executionReferenceHash,
     beneficiaryAmountMinor: payout2.beneficiaryAmountMinor,
@@ -258731,6 +259067,98 @@ async function enqueuePayoutWebhookEvent(tx, input2) {
   }
 }
 
+// src/lib/logger.ts
+var import_pino = __toESM(require_pino(), 1);
+
+// src/lib/log-safety.ts
+var sensitiveNames = [
+  "password",
+  "pin",
+  "otp",
+  "code",
+  "token",
+  "apiKey",
+  "secret",
+  "accessToken",
+  "refreshToken",
+  "sessionToken",
+  "sessionSecret",
+  "phone",
+  "email",
+  "fullName",
+  "displayName",
+  "birthDate",
+  "providerMessage",
+  "diagnosticMessage",
+  "authorization",
+  "cookie",
+  "DIDIT_API_KEY",
+  "DIDIT_WEBHOOK_SECRET",
+  "ESMS_API_KEY",
+  "RESEND_API_KEY",
+  "FEEXPAY_API_KEY",
+  "FEEXPAY_SANDBOX_API_KEY",
+  "FEEXPAY_SHOP_ID",
+  "RESEND_WEBHOOK_SECRET",
+  "EMAIL_UNSUBSCRIBE_SECRET",
+  "SENDFLOW_SECRET_KEY",
+  "SENDFLOW_VIEWER_PASSWORD",
+  "SENDFLOW_PII_BACKFILL_DATABASE_URL",
+  "DATABASE_CA_CERT",
+  "WEBHOOK_SECRET",
+  "HMAC_SECRET",
+  "TURNSTILE_SECRET_KEY",
+  "SESSION_SECRET",
+  "CUSTOMER_PII_ENCRYPTION_KEY",
+  "CUSTOMER_PII_ENCRYPTION_KEYRING",
+  "SUPABASE_DATABASE_URL",
+  "DATABASE_URL",
+  "AWS_SECRET_ACCESS_KEY",
+  "ANDROID_KEYSTORE_BASE64",
+  "ANDROID_KEYSTORE_PASSWORD",
+  "ANDROID_KEY_PASSWORD",
+  "ANDROID_KEY_ALIAS",
+  "AWS_SECRET_ACCESS_KEY"
+];
+var sensitiveLogPaths = [
+  "req.headers.authorization",
+  "req.headers.cookie",
+  "res.headers['set-cookie']",
+  "req.body",
+  "body",
+  ...sensitiveNames.flatMap((name) => [name, `*.${name}`, `*.*.${name}`])
+];
+function safeErrorForLog(error62) {
+  const summary = { type: "Error" };
+  if (typeof error62 !== "object" || error62 === null) return summary;
+  try {
+    const code = Object.getOwnPropertyDescriptor(error62, "code")?.value;
+    if (typeof code === "string" && /^(?:[A-Z0-9]{5}|ERR_[A-Z_]{1,64})$/.test(code)) summary.errorCode = code;
+  } catch {
+  }
+  return summary;
+}
+var errorLogSerializers = {
+  err: safeErrorForLog,
+  error: safeErrorForLog
+};
+
+// src/lib/logger.ts
+var isProduction = process.env.NODE_ENV === "production";
+var logger = (0, import_pino.default)({
+  level: process.env.LOG_LEVEL ?? "info",
+  redact: sensitiveLogPaths,
+  // Database/provider error messages, stacks and extra properties can contain
+  // SQL parameters, credentials or personal data. Log classifications only.
+  serializers: errorLogSerializers,
+  ...isProduction ? {} : {
+    transport: {
+      target: "pino-pretty",
+      options: { colorize: true }
+    }
+  }
+});
+
 // src/services/payout-execution.ts
 function makeReference() {
   return `SFPO${randomBytes9(8).toString("hex").toUpperCase()}`;
@@ -258778,10 +259206,6 @@ async function preparePayout(input2) {
   if (!channelId) throw new Error("Payout provider channel is unavailable");
   return db.transaction(async (tx) => {
     await tx.select({ id: usersTable.id }).from(usersTable).where(eq(usersTable.id, input2.merchantUserId)).for("update");
-    const monthlyLimit = await getAccountLimitSnapshot(input2.merchantUserId);
-    if (!isWithinMonthlyAccountLimit(input2.amountMinor, monthlyLimit.remainingAmount)) {
-      return { kind: "monthly_limit" };
-    }
     const [wallet] = await tx.select().from(walletsTable).where(eq(walletsTable.userId, input2.merchantUserId)).for("update").limit(1);
     if (!wallet) throw new Error("Payout wallet is missing");
     const [existing] = await tx.select().from(payoutRequestsTable).where(and(
@@ -258793,6 +259217,12 @@ async function preparePayout(input2) {
         return { kind: "idempotency_conflict" };
       }
       return { kind: "existing", payout: existing };
+    }
+    const available = await loadMerchantPayoutWallet(input2.merchantUserId, tx);
+    assertPayoutWalletCanCover(available.availableMinor, input2.totalDebitMinor);
+    const monthlyLimit = await getAccountLimitSnapshot(input2.merchantUserId);
+    if (!isWithinMonthlyAccountLimit(input2.amountMinor, monthlyLimit.remainingAmount)) {
+      return { kind: "monthly_limit" };
     }
     const dayStart = /* @__PURE__ */ new Date();
     dayStart.setUTCHours(0, 0, 0, 0);
@@ -258949,7 +259379,22 @@ async function settlePayout(payoutId, attemptId, receipt) {
     const [attempt] = await tx.select().from(payoutAttemptsTable).where(eq(payoutAttemptsTable.id, attemptId)).for("update").limit(1);
     if (!payout2 || !attempt || !["processing", "uncertain"].includes(payout2.status) || !["pending", "uncertain"].includes(attempt.status) || !resolveVerifiedFinalStatus(payout2, attempt, receipt)) return;
     const [wallet] = await tx.select().from(walletsTable).where(eq(walletsTable.id, payout2.walletId)).for("update").limit(1);
-    if (!wallet || receipt.status === "SUCCESSFUL" && wallet.balanceMinor < payout2.totalDebitMinor) return;
+    if (!wallet) throw new Error("Payout settlement wallet is missing");
+    if (receipt.status === "SUCCESSFUL" && wallet.balanceMinor < payout2.totalDebitMinor) {
+      const alreadyAlerted = payout2.status === "uncertain" && payout2.failureCode === "settlement_balance_unavailable";
+      await tx.update(payoutAttemptsTable).set({ status: "uncertain", updatedAt: /* @__PURE__ */ new Date() }).where(eq(payoutAttemptsTable.id, attempt.id));
+      const now2 = /* @__PURE__ */ new Date();
+      const [flagged] = await tx.update(payoutRequestsTable).set({
+        status: "uncertain",
+        failureCode: "settlement_balance_unavailable",
+        updatedAt: now2
+      }).where(eq(payoutRequestsTable.id, payout2.id)).returning();
+      if (!flagged) throw new Error("Payout reconciliation alert was not recorded");
+      if (!alreadyAlerted) {
+        await insertStateEvent(tx, flagged, payout2.status, "uncertain", "settlement_balance_unavailable");
+      }
+      return !alreadyAlerted;
+    }
     const now = /* @__PURE__ */ new Date();
     const finalStatus = receipt.status === "SUCCESSFUL" ? "succeeded" : "failed";
     const proofEvidence = JSON.stringify({
@@ -258959,6 +259404,7 @@ async function settlePayout(payoutId, attemptId, receipt) {
       status: receipt.status,
       amountMinor: receipt.amountMinor,
       currency: receipt.currency ?? payout2.currency,
+      currencySource: receipt.currency === void 0 ? "server_xof_channel" : "provider_status",
       phoneNumber: receipt.phoneNumber ?? null,
       payoutId: payout2.id,
       providerChannelId: attempt.expectedExecutionChannelId,
@@ -259025,6 +259471,14 @@ async function settlePayout(payoutId, attemptId, receipt) {
       }).where(eq(walletsTable.id, wallet.id));
     }
     await insertStateEvent(tx, updated, payout2.status, finalStatus, `provider_${finalStatus}`);
+    return false;
+  }).then((requiresReconciliation) => {
+    if (requiresReconciliation) {
+      logger.error(
+        { payoutId, code: "settlement_balance_unavailable" },
+        "Confirmed payout requires manual reconciliation; reservation retained"
+      );
+    }
   });
 }
 async function dispatchPayout(payoutId) {
@@ -259111,6 +259565,21 @@ async function createAndDispatchPayout(input2) {
   return { kind: result.kind, payout: result.payout };
 }
 
+// src/services/payout-errors.ts
+function payoutReservationError(error62) {
+  const seen = /* @__PURE__ */ new Set();
+  for (let depth = 0; depth < 5 && error62 && typeof error62 === "object"; depth++) {
+    if (seen.has(error62)) break;
+    seen.add(error62);
+    const current = error62;
+    if (current.code === "23514" && current.message === "Insufficient unreserved wallet funds") {
+      return new PayoutPolicyError(422, "Le solde disponible SendFlow est insuffisant, certains fonds peuvent \xEAtre d\xE9j\xE0 r\xE9serv\xE9s.");
+    }
+    error62 = current.cause;
+  }
+  return null;
+}
+
 // src/routes/developer-payouts.ts
 var router27 = (0, import_express33.Router)();
 function presentPayout(row) {
@@ -259142,21 +259611,13 @@ function presentPayout(row) {
   };
 }
 function sendPayoutError(req, res, error62) {
+  error62 = payoutReservationError(error62) ?? error62;
   if (error62 instanceof PayoutPolicyError) {
     res.status(error62.statusCode).json({ error: error62.message });
     return;
   }
   req.log.error({ err: error62 }, "Payout API request failed");
   res.status(503).json({ error: "Le service payout est momentan\xE9ment indisponible." });
-}
-async function assertMonthlyOutgoingLimit(userId, amountMinor) {
-  const limit = await getAccountLimitSnapshot(userId);
-  if (!isWithinMonthlyAccountLimit(amountMinor, limit.remainingAmount)) {
-    throw new PayoutPolicyError(
-      409,
-      `Cette sortie d\xE9passerait votre plafond mensuel. Il vous reste ${limit.remainingAmount.toLocaleString("fr-FR")} FCFA pour ce mois.`
-    );
-  }
 }
 router27.post("/v1/payout-quote", async (req, res) => {
   const key = await requireSecretApiKey(req, res, "payout_read");
@@ -259197,14 +259658,11 @@ router27.post("/v1/payouts", async (req, res) => {
     return;
   }
   try {
-    const wallet = await loadMerchantPayoutWallet(key.userId);
     const configuration = await loadPayoutQuoteConfiguration(
       parsedBody.data.countryCode,
       parsedBody.data.operatorId
     );
     const quote = calculatePayoutQuote(parsedBody.data, configuration);
-    await assertMonthlyOutgoingLimit(key.userId, quote.amountMinor);
-    assertPayoutWalletCanCover(wallet.availableMinor, quote.totalDebitMinor);
     const beneficiaryPhone = normalizePayoutPhone(
       parsedBody.data.beneficiary.phoneNumber,
       configuration.country
@@ -259803,7 +260261,7 @@ adminHandlers.use((req, res, next) => {
     if (respondAdminUserReadAuthError(req, res)) next();
     return;
   }
-  if (req.method === "GET" && /^\/transactions(?:\/[^/]+)?\/?$/.test(req.path)) {
+  if (req.method === "GET" && /^\/(?:transactions(?:\/[^/]+)?|linkflow-reconciliation)\/?$/.test(req.path)) {
     if (respondAdminTransactionReadAuthError(req, res)) next();
     return;
   }
@@ -259858,98 +260316,6 @@ router29.use(customer_auth_default);
 router29.use(customer_recovery_default);
 router29.use(auth_otp_default);
 var routes_default = router29;
-
-// src/lib/logger.ts
-var import_pino = __toESM(require_pino(), 1);
-
-// src/lib/log-safety.ts
-var sensitiveNames = [
-  "password",
-  "pin",
-  "otp",
-  "code",
-  "token",
-  "apiKey",
-  "secret",
-  "accessToken",
-  "refreshToken",
-  "sessionToken",
-  "sessionSecret",
-  "phone",
-  "email",
-  "fullName",
-  "displayName",
-  "birthDate",
-  "providerMessage",
-  "diagnosticMessage",
-  "authorization",
-  "cookie",
-  "DIDIT_API_KEY",
-  "DIDIT_WEBHOOK_SECRET",
-  "ESMS_API_KEY",
-  "RESEND_API_KEY",
-  "FEEXPAY_API_KEY",
-  "FEEXPAY_SANDBOX_API_KEY",
-  "FEEXPAY_SHOP_ID",
-  "RESEND_WEBHOOK_SECRET",
-  "EMAIL_UNSUBSCRIBE_SECRET",
-  "SENDFLOW_SECRET_KEY",
-  "SENDFLOW_VIEWER_PASSWORD",
-  "SENDFLOW_PII_BACKFILL_DATABASE_URL",
-  "DATABASE_CA_CERT",
-  "WEBHOOK_SECRET",
-  "HMAC_SECRET",
-  "TURNSTILE_SECRET_KEY",
-  "SESSION_SECRET",
-  "CUSTOMER_PII_ENCRYPTION_KEY",
-  "CUSTOMER_PII_ENCRYPTION_KEYRING",
-  "SUPABASE_DATABASE_URL",
-  "DATABASE_URL",
-  "AWS_SECRET_ACCESS_KEY",
-  "ANDROID_KEYSTORE_BASE64",
-  "ANDROID_KEYSTORE_PASSWORD",
-  "ANDROID_KEY_PASSWORD",
-  "ANDROID_KEY_ALIAS",
-  "AWS_SECRET_ACCESS_KEY"
-];
-var sensitiveLogPaths = [
-  "req.headers.authorization",
-  "req.headers.cookie",
-  "res.headers['set-cookie']",
-  "req.body",
-  "body",
-  ...sensitiveNames.flatMap((name) => [name, `*.${name}`, `*.*.${name}`])
-];
-function safeErrorForLog(error62) {
-  const summary = { type: "Error" };
-  if (typeof error62 !== "object" || error62 === null) return summary;
-  try {
-    const code = Object.getOwnPropertyDescriptor(error62, "code")?.value;
-    if (typeof code === "string" && /^(?:[A-Z0-9]{5}|ERR_[A-Z_]{1,64})$/.test(code)) summary.errorCode = code;
-  } catch {
-  }
-  return summary;
-}
-var errorLogSerializers = {
-  err: safeErrorForLog,
-  error: safeErrorForLog
-};
-
-// src/lib/logger.ts
-var isProduction = process.env.NODE_ENV === "production";
-var logger = (0, import_pino.default)({
-  level: process.env.LOG_LEVEL ?? "info",
-  redact: sensitiveLogPaths,
-  // Database/provider error messages, stacks and extra properties can contain
-  // SQL parameters, credentials or personal data. Log classifications only.
-  serializers: errorLogSerializers,
-  ...isProduction ? {} : {
-    transport: {
-      target: "pino-pretty",
-      options: { colorize: true }
-    }
-  }
-});
 
 // src/lib/http-error-handler.ts
 var PUBLIC_BODY_ERRORS = {

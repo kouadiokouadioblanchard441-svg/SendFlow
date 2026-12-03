@@ -87,8 +87,13 @@ réservés. Le contrôle concurrence/refus est couvert par le test financier iso
 `retryWalletSettlement` passe l’intent en `uncertain` si, au moment du règlement, le compte
 n’est plus actif, le téléphone n’est plus vérifié, le portefeuille est inactif, ou si le
 plafond d’utilisation est atteint. L’argent est encaissé sans crédit.
-**À traiter séparément** : file de rapprochement administrateur pour ces intents, alerte, et
-décision explicite (crédit ou remboursement) journalisée.
+**Correction** : la file d’administration liste maintenant les paiements LinkFlow dont la
+confirmation fournisseur est réussie, mais dont le crédit reste en attente. L’administrateur
+peut créditer le montant net exact une seule fois; l’écriture du portefeuille, l’intent,
+la transaction et l’audit sont atomiques. Le plafond d’utilisations n’est jamais dépassé.
+Les dossiers sans portefeuille ou avec une devise incohérente restent visibles et bloqués.
+Conformément à la décision produit, aucun remboursement n’est proposé. Aucun fournisseur réel
+ni aucune base Supabase n’a été modifié ou sollicité pour valider ce parcours.
 
 ### M3 — Champs facultatifs dans la preuve de versement
 Le téléphone doit maintenant correspondre exactement au numéro bénéficiaire normalisé.
@@ -153,7 +158,8 @@ via override pnpm, puis relancer les builds.
 
 1. M1, M3 et F1 sont corrigés dans le code et couverts par les tests isolés; appliquer la
    migration payout ciblée à Supabase après confirmation explicite de la base cible.
-2. M2 — rapprochement administrateur des paiements encaissés non crédités (travail distinct).
+2. M2 — crédit administrateur LinkFlow implémenté et testé en PostgreSQL isolé; alerte proactive
+   et vérification avec les réponses réelles des fournisseurs restent à valider séparément.
 3. F2 — mise à jour des dépendances.
 4. Rejouer les contrôles de schéma en lecture seule sur la base réelle.
 
@@ -181,7 +187,7 @@ via override pnpm, puis relancer les builds.
 ### Frontière navigateur / serveur
 
 - Aucun client Supabase ni chaîne de connexion PostgreSQL n’a été trouvé dans
-  `artifacts/sendflow/src`. Le contrôle des frontières de secrets a examiné 1 336 fichiers
+  `artifacts/sendflow/src`. Le contrôle des frontières de secrets a examiné 1 351 fichiers
   texte et n’a signalé aucune occurrence interdite.
 - Les marqueurs de PIN et autres états du navigateur ne valent pas autorisation.
   Les accès privés contrôlés utilisent la session serveur et, lorsque requis, son
@@ -227,15 +233,15 @@ via override pnpm, puis relancer les builds.
 
 | Vérification | Résultat |
 |---|---|
-| Routes et contrôles d’accès isolés | 276 réussis, 1 ignoré (distribution Plesk absente) |
+| Routes et contrôles d’accès isolés | 279 réussis, 1 ignoré (distribution Plesk absente) |
 | Prérequis CSRF et proxy de fichiers de la commande routes | 14/14 |
 | Authentification | 52/52 |
 | Sécurité | 49/49 |
-| Finance avec PostgreSQL temporaire | 43/43, dont refus de solde réservé et rapprochement de versement |
+| Finance avec PostgreSQL temporaire | 45/45, dont refus de solde réservé et rapprochements de versement et LinkFlow |
 | LinkFlow avec PostgreSQL temporaire | 14/14 |
 | Frontières des secrets | 16/16 |
 | Journaux expurgés | 3/3 |
-| Recherche de secrets interdits | 0 résultat sur 1 336 fichiers texte |
+| Recherche de secrets interdits | 0 résultat sur 1 351 fichiers texte |
 
 Les tests isolés ont notamment exercé le refus d’accès aux transactions d’autrui,
 la séparation des listes et curseurs LinkFlow, les faux rôles administrateur,
@@ -246,8 +252,12 @@ Les suites se recouvrent : leurs nombres ne sont pas un total de scénarios uniq
 
 Les contrôles exécutés n’ont pas démontré de contournement interutilisateur ni de
 modification de solde par un simple état navigateur. Ce n’est pas une garantie
-d’absence de faille. Les permissions SQL excessives ci-dessus et les constats métier
-M1/M2/M3/F1 restent à traiter ; les mises à jour de dépendances restent aussi proposées.
+d’absence de faille. M2 dispose maintenant d’un rapprochement administrateur avec
+crédit idempotent, sans remboursement; l’alerte proactive et la validation fournisseur
+réelle restent hors de ce changement. Les permissions SQL excessives restent à corriger;
+M1 et M3 sont corrigés dans le code, tandis que F1 nécessite encore l’application de
+sa migration ciblée à Supabase. Les mises à jour de dépendances restent aussi proposées.
 Les paiements réels, SMS, connexions client réelles, production Plesk, réponses fournisseurs,
 exposition RPC complète et audit exhaustif du schéma réel n’ont pas été validés ici.
-Aucun droit SQL, compte, solde, code applicatif ou paramètre TLS n’a été modifié.
+Aucun droit SQL, compte, solde ni paramètre TLS n’a été modifié; le code applicatif de M2
+a été mis à jour et vérifié uniquement avec PostgreSQL isolé.

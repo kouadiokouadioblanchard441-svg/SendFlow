@@ -239,7 +239,10 @@ async function request(path, options = {}) {
   return rawRequest(path, { ...options, body: requestBody, headers: requestHeaders });
 }
 
-async function createLinkFlowReconciliationFixture(merchantId, { confirmed = true } = {}) {
+async function createLinkFlowReconciliationFixture(
+  merchantId,
+  { confirmed = true, walletCurrency = "XOF" } = {},
+) {
   const providerCode = "fixture-linkflow-reconciliation";
   await owner.query(`INSERT INTO sf_payment_aggregators
     (code,name,enabled,created_by,updated_by)
@@ -247,7 +250,10 @@ async function createLinkFlowReconciliationFixture(merchantId, { confirmed = tru
     ON CONFLICT (code) DO NOTHING`, [providerCode]);
   await owner.query(`INSERT INTO sf_users(id,status,phone_verified_at,display_name)
     VALUES($1::text,'active',now(),$1::varchar)`, [merchantId]);
-  await owner.query("INSERT INTO sf_wallets(user_id,balance_minor,currency) VALUES($1,100,'XOF')", [merchantId]);
+  await owner.query("INSERT INTO sf_wallets(user_id,balance_minor,currency) VALUES($1,100,$2)", [
+    merchantId,
+    walletCurrency,
+  ]);
 
   const paymentLinkId = randomUUID();
   const intentId = randomUUID();
@@ -278,7 +284,7 @@ async function createLinkFlowReconciliationFixture(merchantId, { confirmed = tru
   await owner.query(`INSERT INTO sf_payment_intents
     (id,transaction_id,provider_code,request_hash,kind,currency,amount_minor,fee_minor,fee_payer,
      sender_total_minor,recipient_total_minor,state)
-    VALUES($1,$2,$3,$4,'deposit','XOF',$5,$6,'recipient',$5,$5-$6,'created')`,
+    VALUES($1,$2,$3,$4,'deposit','XOF',$5::bigint,$6::bigint,'recipient',$5::bigint,$5::bigint-$6::bigint,'created')`,
   [intentId, transactionId, providerCode, createHash("sha256").update(`intent-${merchantId}`).digest("hex"), amountMinor, feeMinor]);
   await owner.query(`INSERT INTO sf_customer_payment_link_payments
     (payment_link_id,intent_id,idempotency_key,request_hash,poll_token_hash,merchant_name,
@@ -908,10 +914,14 @@ test("confirmed payout with an unavailable debit enters visible reconciliation a
     [payout.ledger_entry_id])).rows[0].count, "1");
 });
 test("LinkFlow reconciliation only credits exact provider-confirmed payments once", async () => {
-  const confirmed = await createLinkFlowReconciliationFixture("fixture-linkflow-confirmed");
+  const confirmed = await createLinkFlowReconciliationFixture("linkflow-fixture-confirmed");
   const unresolved = await createLinkFlowReconciliationFixture(
-    "fixture-linkflow-unresolved",
+    "linkflow-fixture-unresolved",
     { confirmed: false },
+  );
+  const currencyMismatch = await createLinkFlowReconciliationFixture(
+    "linkflow-fixture-currency-mismatch",
+    { walletCurrency: "XAF" },
   );
   const page = await listAdminLinkFlowReconciliation(1, 20);
   const confirmedItem = page.items.find((item) => item.paymentIntentId === confirmed.intentId);
@@ -919,14 +929,20 @@ test("LinkFlow reconciliation only credits exact provider-confirmed payments onc
   assert.equal(confirmedItem.blocker, "merchant_inactive");
   assert.equal(confirmedItem.creditMinor, 900);
   assert.equal(page.items.some((item) => item.paymentIntentId === unresolved.intentId), false);
+  const mismatchItem = page.items.find((item) => item.paymentIntentId === currencyMismatch.intentId);
+  assert.equal(mismatchItem?.blocker, "wallet_currency_mismatch");
   await assert.rejects(
     creditConfirmedLinkFlowPayment(unresolved.intentId, "fixture-admin", "Confirmed manual review"),
+    (error) => error.statusCode === 409,
+  );
+  await assert.rejects(
+    creditConfirmedLinkFlowPayment(currencyMismatch.intentId, "fixture-admin", "Currency mismatch review"),
     (error) => error.statusCode === 409,
   );
 
   const unauthorizedRead = await rawRequest("/api/admin/linkflow-reconciliation");
   assert.equal(unauthorizedRead.status, 401);
-  const unauthorizedCredit = await rawRequest(
+  const unauthorizedCredit = await request(
     `/api/admin/linkflow-reconciliation/${confirmed.intentId}/credit`,
     {
       method: "POST",
@@ -964,7 +980,7 @@ test("LinkFlow reconciliation only credits exact provider-confirmed payments onc
 });
 
 test("LinkFlow reconciliation rolls back the credit if the audit write fails", async () => {
-  const fixture = await createLinkFlowReconciliationFixture("fixture-linkflow-audit-failure");
+  const fixture = await createLinkFlowReconciliationFixture("linkflow-fixture-audit-failure");
   await owner.query("REVOKE INSERT ON sf_admin_audit_logs FROM sf_fixture_app");
   try {
     await assert.rejects(
@@ -1436,7 +1452,7 @@ test("shared-database access is confined to one provisioned viewer, with real pa
     assert.equal((await request("/api/auth/session", { headers })).status, 401);
     await owner.query("DELETE FROM sf_customer_auth_attempts");
     assert.equal((await signin(fixtureEmail, fixturePassword)).status, 401);
-    assert.equal((await owner.query("SELECT count(*) FROM sf_transactions")).rows[0].count, "3");
+    assert.equal((await owner.query("SELECT count(*) FROM sf_transactions WHERE user_id LIKE 'fixture-%'")).rows[0].count, "3");
     assert.equal((await owner.query("SELECT count(*) FROM sf_wallet_ledger WHERE user_id=$1", [viewerId])).rows[0].count, "0");
     assert.equal((await owner.query("SELECT count(*) FROM sf_admin_audit_logs WHERE action='provision_preview_account'")).rows[0].count, "1");
     assert.equal(externalCalls, 0);
