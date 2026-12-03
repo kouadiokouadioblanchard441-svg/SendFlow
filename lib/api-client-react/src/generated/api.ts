@@ -39,6 +39,9 @@ import type {
   AdminEmailCampaignRetryResponse,
   AdminEmailCampaignSettings,
   AdminIpAuthorizationResult,
+  AdminLinkFlowReconciliationCreditRequest,
+  AdminLinkFlowReconciliationCreditResult,
+  AdminLinkFlowReconciliationPage,
   AdminLoginActivityPage,
   AdminOperatorPricingCatalog,
   AdminOtpActivityPage,
@@ -142,6 +145,7 @@ import type {
   ListAdminEmailCampaignHistoryParams,
   ListAdminEmailCampaignRecipientsParams,
   ListAdminIpBlocksParams,
+  ListAdminLinkFlowReconciliationParams,
   ListAdminLoginActivityParams,
   ListAdminOtpActivityParams,
   ListAdminPayoutsParams,
@@ -11346,6 +11350,180 @@ export function useListAdminTransactions<TData = Awaited<ReturnType<typeof listA
 
 
 
+
+export const getListAdminLinkFlowReconciliationUrl = (params?: ListAdminLinkFlowReconciliationParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/linkflow-reconciliation?${stringifiedParams}` : `/api/admin/linkflow-reconciliation`
+}
+
+/**
+ * @summary List confirmed LinkFlow payments awaiting wallet credit
+ */
+export const listAdminLinkFlowReconciliation = async (params?: ListAdminLinkFlowReconciliationParams, options?: Parameters<typeof customFetch>[1]): Promise<AdminLinkFlowReconciliationPage> => {
+
+  return customFetch<AdminLinkFlowReconciliationPage>(getListAdminLinkFlowReconciliationUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAdminLinkFlowReconciliationQueryKey = (params?: ListAdminLinkFlowReconciliationParams,) => {
+    return [
+    `/api/admin/linkflow-reconciliation`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListAdminLinkFlowReconciliationQueryOptions = <TData = Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>, TError = ErrorType<ErrorEnvelope>>(params?: ListAdminLinkFlowReconciliationParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAdminLinkFlowReconciliationQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>> = ({ signal }) => listAdminLinkFlowReconciliation(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListAdminLinkFlowReconciliationQueryResult = NonNullable<Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>>
+export type ListAdminLinkFlowReconciliationQueryError = ErrorType<ErrorEnvelope>
+
+
+/**
+ * @summary List confirmed LinkFlow payments awaiting wallet credit
+ */
+
+export function useListAdminLinkFlowReconciliation<TData = Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>, TError = ErrorType<ErrorEnvelope>>(
+ params?: ListAdminLinkFlowReconciliationParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listAdminLinkFlowReconciliation>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListAdminLinkFlowReconciliationQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreditAdminLinkFlowReconciliationUrl = (paymentIntentId: string,) => {
+
+
+
+
+  return `/api/admin/linkflow-reconciliation/${paymentIntentId}/credit`
+}
+
+/**
+ * Records an audited administrator credit. Refunds are not supported.
+ * @summary Credit a provider-confirmed LinkFlow payment once
+ */
+export const creditAdminLinkFlowReconciliation = async (paymentIntentId: string,
+    adminLinkFlowReconciliationCreditRequest: AdminLinkFlowReconciliationCreditRequest, options?: Parameters<typeof customFetch>[1]): Promise<AdminLinkFlowReconciliationCreditResult> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return customFetch<AdminLinkFlowReconciliationCreditResult>(getCreditAdminLinkFlowReconciliationUrl(paymentIntentId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(adminLinkFlowReconciliationCreditRequest)
+  }
+);}
+
+
+
+
+
+export const getCreditAdminLinkFlowReconciliationMutationKey = () => ['creditAdminLinkFlowReconciliation'] as const;
+
+export const getCreditAdminLinkFlowReconciliationMutationOptions = <TError = ErrorType<ErrorEnvelope>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof creditAdminLinkFlowReconciliation>>, TError,CreditAdminLinkFlowReconciliationMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof creditAdminLinkFlowReconciliation>>, TError,CreditAdminLinkFlowReconciliationMutationVariables, TContext> => {
+
+const mutationKey = getCreditAdminLinkFlowReconciliationMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof creditAdminLinkFlowReconciliation>>, CreditAdminLinkFlowReconciliationMutationVariables> = (props) => {
+          const {paymentIntentId,data} = props ?? {};
+
+          return  creditAdminLinkFlowReconciliation(paymentIntentId,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreditAdminLinkFlowReconciliationMutationResult = NonNullable<Awaited<ReturnType<typeof creditAdminLinkFlowReconciliation>>>
+    export type CreditAdminLinkFlowReconciliationMutationBody = BodyType<AdminLinkFlowReconciliationCreditRequest>
+    export type CreditAdminLinkFlowReconciliationMutationError = ErrorType<ErrorEnvelope>
+    export type CreditAdminLinkFlowReconciliationMutationVariables = {paymentIntentId: string;data: BodyType<AdminLinkFlowReconciliationCreditRequest>}
+
+    /**
+ * @summary Credit a provider-confirmed LinkFlow payment once
+ */
+export const useCreditAdminLinkFlowReconciliation = <TError = ErrorType<ErrorEnvelope>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof creditAdminLinkFlowReconciliation>>, TError,CreditAdminLinkFlowReconciliationMutationVariables, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof creditAdminLinkFlowReconciliation>>,
+        TError,
+        CreditAdminLinkFlowReconciliationMutationVariables,
+        TContext
+      > => {
+      return useMutation(getCreditAdminLinkFlowReconciliationMutationOptions(options));
+    }
 
 export const getGetAdminTransactionUrl = (transactionId: string,) => {
 

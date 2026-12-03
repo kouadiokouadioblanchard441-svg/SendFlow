@@ -20,11 +20,18 @@ import {
   SuspendAdminUserBody,
   UpdateAdminUserMonthlyIncomingLimitBody,
   UpdateAdminUserMonthlyIncomingLimitResponse,
+  CreditAdminLinkFlowReconciliationBody,
+  CreditAdminLinkFlowReconciliationParams,
+  CreditAdminLinkFlowReconciliationResponse,
 } from "@workspace/api-zod";
 import { recordAdminAudit } from "../lib/admin-audit";
 import { isTrustedOrigin } from "../lib/request-security";
 import { respondAdminAuthError } from "./admin";
 import { executeAdminWalletAdjustment, WalletAdjustmentError } from "../services/wallet-adjustment";
+import {
+  creditConfirmedLinkFlowPayment,
+  LinkFlowReconciliationError,
+} from "../services/linkflow-payment-reconciliation";
 
 const router: IRouter = Router();
 
@@ -38,7 +45,11 @@ class AdminActionError extends Error {
 }
 
 function actionErrorResponse(res: Parameters<Parameters<IRouter["post"]>[1]>[1], error: unknown) {
-  if (error instanceof AdminActionError || error instanceof WalletAdjustmentError) {
+  if (
+    error instanceof AdminActionError
+    || error instanceof WalletAdjustmentError
+    || error instanceof LinkFlowReconciliationError
+  ) {
     res.status(error.statusCode).json({ error: error.message });
     return;
   }
@@ -293,6 +304,42 @@ router.post("/users/:userId/restore", (req, res) => {
 
 router.post("/users/:userId/delete", (req, res) => {
   void applyUserAction(req, res, "delete_user", req.body);
+});
+
+router.post("/linkflow-reconciliation/:paymentIntentId/credit", async (req, res): Promise<void> => {
+  const adminUserId = respondAdminAuthError(req, res, "mutate");
+  if (!adminUserId) return;
+  if (!isTrustedOrigin(req)) {
+    res.status(403).json({ error: "Trusted request origin is required" });
+    return;
+  }
+
+  const parsedParams = CreditAdminLinkFlowReconciliationParams.safeParse(req.params);
+  const parsedBody = CreditAdminLinkFlowReconciliationBody.safeParse(req.body);
+  if (!parsedParams.success || !parsedBody.success || parsedBody.data.confirmation !== "CREDITER") {
+    res.status(400).json({ error: "Invalid LinkFlow credit request" });
+    return;
+  }
+  const reason = parsedBody.data.reason.trim();
+  if (reason.length < 10) {
+    res.status(400).json({ error: "A meaningful reason of at least 10 non-whitespace characters is required" });
+    return;
+  }
+
+  try {
+    const result = CreditAdminLinkFlowReconciliationResponse.parse(
+      await creditConfirmedLinkFlowPayment(parsedParams.data.paymentIntentId, adminUserId, reason),
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.json(result);
+  } catch (error) {
+    if (error instanceof LinkFlowReconciliationError) {
+      actionErrorResponse(res, error);
+      return;
+    }
+    req.log.error({ err: error, paymentIntentId: parsedParams.data.paymentIntentId }, "Admin LinkFlow credit failed");
+    res.status(503).json({ error: "Administrator action storage unavailable" });
+  }
 });
 
 router.post("/transactions/:transactionId/archive", async (req, res): Promise<void> => {

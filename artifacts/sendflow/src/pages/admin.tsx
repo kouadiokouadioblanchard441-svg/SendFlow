@@ -48,6 +48,7 @@ import { AdminCustomerServiceSettingsSection } from '@/components/admin-customer
 import { adminRoute } from '@/lib/admin-route';
 import AdminOperatorPricingPage from '@/pages/admin-operator-pricing';
 import AdminPayoutsPage from '@/pages/admin-payouts';
+import AdminLinkFlowReconciliationPage from '@/pages/admin-linkflow-reconciliation';
 import { AdminCountriesSection } from '@/components/admin-countries-section';
 import { EmailCampaignsSection } from '@/components/email-campaigns-section';
 import AdminIpBlocklist from '@/components/admin-ip-blocklist';
@@ -172,13 +173,14 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar';
 
-type AdminSection = 'overview' | 'transactions' | 'users' | 'deposits' | 'international' | 'transfers' | 'payouts' | 'login-activity' | 'otp-activity' | 'banners' | 'otp-policies' | 'aggregators' | 'countries' | 'operator-pricing' | 'registration-settings' | 'payment-limits' | 'ip-blocklist' | 'network-defense' | 'email-campaigns' | 'customer-service-settings' | 'identity-verifications' | 'security';
+type AdminSection = 'overview' | 'transactions' | 'linkflow-reconciliation' | 'users' | 'deposits' | 'international' | 'transfers' | 'payouts' | 'login-activity' | 'otp-activity' | 'banners' | 'otp-policies' | 'aggregators' | 'countries' | 'operator-pricing' | 'registration-settings' | 'payment-limits' | 'ip-blocklist' | 'network-defense' | 'email-campaigns' | 'customer-service-settings' | 'identity-verifications' | 'security';
 type Status = 'pending' | 'succeeded' | 'failed';
 type TransactionKind = 'inter-network' | 'deposit' | 'international';
 
 const sectionMeta: Record<AdminSection, { title: string; eyebrow: string }> = {
   overview: { title: 'Vue d’ensemble', eyebrow: 'Opérations' },
   transactions: { title: 'Transactions', eyebrow: 'Traçabilité' },
+  'linkflow-reconciliation': { title: 'Rapprochement LinkFlow', eyebrow: 'Flux entrants' },
   users: { title: 'Utilisateurs', eyebrow: 'Répertoire' },
   deposits: { title: 'Dépôts', eyebrow: 'Flux entrants' },
   international: { title: 'Transferts internationaux', eyebrow: 'Flux sortants' },
@@ -210,6 +212,7 @@ const navGroups: Array<{
     items: [
       { href: adminRoute(), label: 'Vue d’ensemble', section: 'overview', icon: LayoutDashboard },
       { href: adminRoute('/transactions'), label: 'Transactions', section: 'transactions', icon: ArrowLeftRight },
+      { href: adminRoute('/linkflow-reconciliation'), label: 'Paiements LinkFlow à créditer', section: 'linkflow-reconciliation', icon: WalletCards },
       { href: adminRoute('/users'), label: 'Utilisateurs', section: 'users', icon: Users },
       { href: adminRoute('/deposits'), label: 'Dépôts', section: 'deposits', icon: ArrowDownToLine },
       { href: adminRoute('/international'), label: 'International', section: 'international', icon: Globe2 },
@@ -3214,6 +3217,7 @@ function RegistrationSettingsPage() {
 export function AdminRouter() {
   const [isUserDetail, userRoute] = useRoute(adminRoute('/users/:userId'));
   const [isTransactionDetail, transactionRoute] = useRoute(adminRoute('/transactions/:transactionId'));
+  const [isLinkFlowReconciliation] = useRoute(adminRoute('/linkflow-reconciliation'));
   const [isOverview] = useRoute(adminRoute());
   const [isUsers] = useRoute(adminRoute('/users'));
   const [isTransactions] = useRoute(adminRoute('/transactions'));
@@ -3240,6 +3244,7 @@ export function AdminRouter() {
   if (isTransactionDetail && transactionRoute?.transactionId) return <TransactionDetailPage transactionId={transactionRoute.transactionId} />;
   if (isOverview) return <OverviewPage />;
   if (isUsers) return <UsersPage />;
+  if (isLinkFlowReconciliation) return <AdminShell section="linkflow-reconciliation"><AdminLinkFlowReconciliationPage /></AdminShell>;
   if (isTransactions) return <TransactionsPage section="transactions" />;
   if (isDeposits) return <TransactionsPage section="deposits" />;
   if (isInternational) return <TransactionsPage section="international" />;

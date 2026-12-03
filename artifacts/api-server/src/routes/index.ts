@@ -57,7 +57,7 @@ adminHandlers.use((req, res, next) => {
     if (respondAdminUserReadAuthError(req, res)) next();
     return;
   }
-  if (req.method === "GET" && /^\/transactions(?:\/[^/]+)?\/?$/.test(req.path)) {
+  if (req.method === "GET" && /^\/(?:transactions(?:\/[^/]+)?|linkflow-reconciliation)\/?$/.test(req.path)) {
     if (respondAdminTransactionReadAuthError(req, res)) next();
     return;
   }

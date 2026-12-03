@@ -61,6 +61,9 @@ const owner = new pg.Pool({ host: socket, port: 15432, database: "postgres", use
 const {
   pool,
   executeAdminWalletAdjustment,
+  creditConfirmedLinkFlowPayment,
+  listAdminLinkFlowReconciliation,
+  encryptSensitiveData,
   consumeTransferQuoteQuota,
   createAndDispatchPayout,
   reconcilePayout,
@@ -234,6 +237,96 @@ async function request(path, options = {}) {
   requestHeaders.Cookie = cookieParts.join("; ");
   requestHeaders["X-CSRF-Token"] = csrfToken;
   return rawRequest(path, { ...options, body: requestBody, headers: requestHeaders });
+}
+
+async function createLinkFlowReconciliationFixture(merchantId, { confirmed = true } = {}) {
+  const providerCode = "fixture-linkflow-reconciliation";
+  await owner.query(`INSERT INTO sf_payment_aggregators
+    (code,name,enabled,created_by,updated_by)
+    VALUES($1,'LinkFlow reconciliation fixture',false,'fixture','fixture')
+    ON CONFLICT (code) DO NOTHING`, [providerCode]);
+  await owner.query(`INSERT INTO sf_users(id,status,phone_verified_at,display_name)
+    VALUES($1::text,'active',now(),$1::varchar)`, [merchantId]);
+  await owner.query("INSERT INTO sf_wallets(user_id,balance_minor,currency) VALUES($1,100,'XOF')", [merchantId]);
+
+  const paymentLinkId = randomUUID();
+  const intentId = randomUUID();
+  const transactionId = randomUUID();
+  const amountMinor = 1_000;
+  const feeMinor = 100;
+  const publicToken = randomBytes(32).toString("base64url");
+  const linkRequestHash = createHash("sha256").update(`link-${merchantId}`).digest("hex");
+  await owner.query(`INSERT INTO sf_customer_payment_links
+    (id,user_id,public_token,idempotency_key,request_hash,currency,amount_minor,link_name,
+     description,payment_method,source,maximum_uses,usage_count,status)
+    VALUES($1,$2,$3,$4,$5,'XOF',$6,'Fixture link','Fixture payment link','mobile_money',
+      'linkflow',1,1,'exhausted')`,
+  [paymentLinkId, merchantId, publicToken, randomUUID(), linkRequestHash, amountMinor]);
+  await owner.query(`INSERT INTO sf_transactions
+    (id,user_id,kind,status,sender_phone,recipient_phone,currency,amount_minor,fee_minor,reference,idempotency_key)
+    VALUES($1,$2,'deposit','pending',$3,$4,'XOF',$5,$6,$7,$8)`,
+  [
+    transactionId,
+    merchantId,
+    encryptSensitiveData("+2250102030405", "transaction-sender-phone"),
+    encryptSensitiveData("+2250506070809", "transaction-recipient-phone"),
+    amountMinor,
+    feeMinor,
+    `LF-${randomUUID()}`,
+    randomUUID(),
+  ]);
+  await owner.query(`INSERT INTO sf_payment_intents
+    (id,transaction_id,provider_code,request_hash,kind,currency,amount_minor,fee_minor,fee_payer,
+     sender_total_minor,recipient_total_minor,state)
+    VALUES($1,$2,$3,$4,'deposit','XOF',$5,$6,'recipient',$5,$5-$6,'created')`,
+  [intentId, transactionId, providerCode, createHash("sha256").update(`intent-${merchantId}`).digest("hex"), amountMinor, feeMinor]);
+  await owner.query(`INSERT INTO sf_customer_payment_link_payments
+    (payment_link_id,intent_id,idempotency_key,request_hash,poll_token_hash,merchant_name,
+     payer_first_name_encrypted,payer_last_name_encrypted)
+    VALUES($1,$2,$3,$4,$5,'Fixture merchant',$6,$7)`,
+  [
+    paymentLinkId,
+    intentId,
+    randomUUID(),
+    createHash("sha256").update(`request-${merchantId}`).digest("hex"),
+    createHash("sha256").update(`poll-${merchantId}`).digest("hex"),
+    encryptSensitiveData("Payer", "linkflow-payer-name"),
+    encryptSensitiveData("Fixture", "linkflow-payer-name"),
+  ]);
+  await owner.query(`UPDATE sf_payment_intents SET state='collecting' WHERE id=$1`, [intentId]);
+  const attemptId = randomUUID();
+  const operationReference = `LF${randomBytes(10).toString("hex")}`.toUpperCase();
+  await owner.query(`INSERT INTO sf_payment_attempts
+    (id,intent_id,direction,country_code,channel_id,operation_reference,amount_minor,currency,status)
+    VALUES($1,$2,'payin','ci','fixture-channel',$3,$4,'XOF','prepared')`,
+  [attemptId, intentId, operationReference, amountMinor]);
+  const providerReference = `fixture-provider-${randomUUID()}`;
+  const providerReferenceHash = createHash("sha256").update(providerReference).digest("hex");
+  await owner.query(`UPDATE sf_payment_attempts
+    SET status='dispatching',provider_reference=$2,provider_reference_hash=$3 WHERE id=$1`,
+  [attemptId, encryptSensitiveData(providerReference, "provider-reference"), providerReferenceHash]);
+  await owner.query("UPDATE sf_payment_attempts SET status='pending' WHERE id=$1", [attemptId]);
+  if (confirmed) {
+    const confirmationId = randomUUID();
+    await owner.query(`INSERT INTO sf_payment_confirmations
+      (id,attempt_id,event_fingerprint,source,provider_status,provider_reference_hash,
+       amount_minor,currency,encrypted_payload,verified_at)
+      VALUES($1,$2,$3,'provider_status','succeeded',$4,$5,'XOF',$6,now())`,
+    [
+      confirmationId,
+      attemptId,
+      createHash("sha256").update(`event-${merchantId}`).digest("hex"),
+      providerReferenceHash,
+      amountMinor,
+      encryptSensitiveData(JSON.stringify({ status: "succeeded" }), "payment-confirmation-payload"),
+    ]);
+    await owner.query(`UPDATE sf_payment_attempts
+      SET status='succeeded',final_confirmation_id=$2 WHERE id=$1`,
+    [attemptId, confirmationId]);
+  }
+  await owner.query("UPDATE sf_payment_intents SET state='uncertain' WHERE id=$1", [intentId]);
+  await owner.query("UPDATE sf_users SET status='suspended',phone_verified_at=NULL WHERE id=$1", [merchantId]);
+  return { intentId, transactionId, paymentLinkId, merchantId };
 }
 
 function makeTurnstileToken(action, response) {
@@ -814,6 +907,82 @@ test("confirmed payout with an unavailable debit enters visible reconciliation a
   assert.equal((await owner.query("SELECT count(*) FROM sf_wallet_ledger WHERE id=$1",
     [payout.ledger_entry_id])).rows[0].count, "1");
 });
+test("LinkFlow reconciliation only credits exact provider-confirmed payments once", async () => {
+  const confirmed = await createLinkFlowReconciliationFixture("fixture-linkflow-confirmed");
+  const unresolved = await createLinkFlowReconciliationFixture(
+    "fixture-linkflow-unresolved",
+    { confirmed: false },
+  );
+  const page = await listAdminLinkFlowReconciliation(1, 20);
+  const confirmedItem = page.items.find((item) => item.paymentIntentId === confirmed.intentId);
+  assert.ok(confirmedItem);
+  assert.equal(confirmedItem.blocker, "merchant_inactive");
+  assert.equal(confirmedItem.creditMinor, 900);
+  assert.equal(page.items.some((item) => item.paymentIntentId === unresolved.intentId), false);
+  await assert.rejects(
+    creditConfirmedLinkFlowPayment(unresolved.intentId, "fixture-admin", "Confirmed manual review"),
+    (error) => error.statusCode === 409,
+  );
+
+  const unauthorizedRead = await rawRequest("/api/admin/linkflow-reconciliation");
+  assert.equal(unauthorizedRead.status, 401);
+  const unauthorizedCredit = await rawRequest(
+    `/api/admin/linkflow-reconciliation/${confirmed.intentId}/credit`,
+    {
+      method: "POST",
+      body: { reason: "Confirmed manual review", confirmation: "CREDITER" },
+    },
+  );
+  assert.equal(unauthorizedCredit.status, 401);
+
+  const results = await Promise.all(Array.from({ length: 12 }, () =>
+    creditConfirmedLinkFlowPayment(confirmed.intentId, "fixture-admin", "Confirmed manual review")));
+  assert.equal(results.filter((result) => !result.duplicate).length, 1);
+  assert.equal(results.filter((result) => result.duplicate).length, 11);
+  assert.equal(results[0].creditMinor, 900);
+  const wallet = (await owner.query(`SELECT balance_minor,unverified_received_minor,status
+    FROM sf_wallets WHERE user_id=$1`, [confirmed.merchantId])).rows[0];
+  assert.equal(Number(wallet.balance_minor), 1_000);
+  assert.equal(Number(wallet.unverified_received_minor), 900);
+  assert.equal(wallet.status, "active");
+  const settled = (await owner.query(`SELECT i.state,i.ledger_entry_id,t.status AS transaction_status,
+      l.usage_count
+    FROM sf_payment_intents i
+    JOIN sf_transactions t ON t.id=i.transaction_id
+    JOIN sf_customer_payment_link_payments m ON m.intent_id=i.id
+    JOIN sf_customer_payment_links l ON l.id=m.payment_link_id
+    WHERE i.id=$1`, [confirmed.intentId])).rows[0];
+  assert.equal(settled.state, "succeeded");
+  assert.equal(settled.transaction_status, "succeeded");
+  assert.equal(Number(settled.usage_count), 1, "a full LinkFlow link must not exceed its maximum use count");
+  assert.equal((await owner.query(`SELECT count(*) FROM sf_wallet_ledger
+    WHERE idempotency_key=$1`, [`payment:${confirmed.intentId}:credit`])).rows[0].count, "1");
+  assert.equal((await owner.query(`SELECT count(*) FROM sf_admin_audit_logs
+    WHERE admin_user_id='fixture-admin' AND action='credit_linkflow_reconciliation'
+      AND resource_id=$1`, [confirmed.intentId])).rows[0].count, "1");
+  assert.ok(settled.ledger_entry_id);
+});
+
+test("LinkFlow reconciliation rolls back the credit if the audit write fails", async () => {
+  const fixture = await createLinkFlowReconciliationFixture("fixture-linkflow-audit-failure");
+  await owner.query("REVOKE INSERT ON sf_admin_audit_logs FROM sf_fixture_app");
+  try {
+    await assert.rejects(
+      creditConfirmedLinkFlowPayment(fixture.intentId, "fixture-admin", "Confirmed audit rollback"),
+    );
+    assert.equal((await owner.query(`SELECT state FROM sf_payment_intents WHERE id=$1`,
+      [fixture.intentId])).rows[0].state, "uncertain");
+    assert.equal((await owner.query(`SELECT status FROM sf_transactions WHERE id=$1`,
+      [fixture.transactionId])).rows[0].status, "pending");
+    assert.equal((await owner.query(`SELECT count(*) FROM sf_wallet_ledger
+      WHERE idempotency_key=$1`, [`payment:${fixture.intentId}:credit`])).rows[0].count, "0");
+    assert.equal(Number((await owner.query("SELECT balance_minor FROM sf_wallets WHERE user_id=$1",
+      [fixture.merchantId])).rows[0].balance_minor), 100);
+  } finally {
+    await owner.query("GRANT INSERT ON sf_admin_audit_logs TO sf_fixture_app");
+  }
+});
+
 test("SQL idempotency and audit are atomic, including altered replays and rollback", async () => {
   const input = adjustment({ expectedBalanceMinor: 99, amountMinor: 2 });
   const results = await Promise.all(Array.from({ length: 40 }, () =>

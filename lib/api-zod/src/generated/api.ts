@@ -4959,6 +4959,101 @@ export const ListAdminTransactionsResponse = zod.object({
 
 
 /**
+ * @summary List confirmed LinkFlow payments awaiting wallet credit
+ */
+export const listAdminLinkFlowReconciliationQueryPageDefault = 1;
+export const listAdminLinkFlowReconciliationQueryPageMax = 1000;
+
+export const listAdminLinkFlowReconciliationQueryPageSizeDefault = 20;
+export const listAdminLinkFlowReconciliationQueryPageSizeMax = 50;
+
+
+
+export const ListAdminLinkFlowReconciliationQueryParams = zod.object({
+  "page": zod.coerce.number().int().min(1).max(listAdminLinkFlowReconciliationQueryPageMax).default(listAdminLinkFlowReconciliationQueryPageDefault),
+  "pageSize": zod.coerce.number().int().min(1).max(listAdminLinkFlowReconciliationQueryPageSizeMax).default(listAdminLinkFlowReconciliationQueryPageSizeDefault)
+})
+
+export const listAdminLinkFlowReconciliationResponseItemsItemAmountMinorMax = 9007199254740991;
+
+export const listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMin = 0;
+export const listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMax = 9007199254740991;
+
+export const listAdminLinkFlowReconciliationResponseItemsItemCreditMinorMax = 9007199254740991;
+
+export const listAdminLinkFlowReconciliationResponseItemsItemUsageCountMin = 0;
+
+
+
+
+export const ListAdminLinkFlowReconciliationResponse = zod.object({
+  "items": zod.array(zod.object({
+  "paymentIntentId": zod.uuid(),
+  "transactionId": zod.uuid(),
+  "paymentLinkId": zod.uuid(),
+  "merchantUserId": zod.string(),
+  "merchantName": zod.string(),
+  "paymentLinkName": zod.string().nullable(),
+  "reference": zod.string(),
+  "amountMinor": zod.int().min(1).max(listAdminLinkFlowReconciliationResponseItemsItemAmountMinorMax),
+  "feeMinor": zod.int().min(listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMin).max(listAdminLinkFlowReconciliationResponseItemsItemFeeMinorMax),
+  "creditMinor": zod.int().min(1).max(listAdminLinkFlowReconciliationResponseItemsItemCreditMinorMax),
+  "currency": zod.enum(['XOF', 'XAF']),
+  "providerCode": zod.string(),
+  "createdAt": zod.coerce.date(),
+  "blocker": zod.enum(['merchant_inactive', 'phone_unverified', 'wallet_inactive', 'link_limit_reached', 'wallet_currency_mismatch', 'wallet_missing', 'review_required']),
+  "accountStatus": zod.enum(['active', 'suspended', 'deleted']),
+  "phoneVerified": zod.boolean(),
+  "walletStatus": zod.union([zod.literal('active'),zod.literal('locked'),zod.literal('closed'),zod.literal(null)]).nullable(),
+  "usageCount": zod.int().min(listAdminLinkFlowReconciliationResponseItemsItemUsageCountMin),
+  "maximumUses": zod.int().min(1).nullable()
+})),
+  "page": zod.int(),
+  "pageSize": zod.int(),
+  "total": zod.int()
+})
+
+
+/**
+ * Records an audited administrator credit. Refunds are not supported.
+ * @summary Credit a provider-confirmed LinkFlow payment once
+ */
+export const CreditAdminLinkFlowReconciliationParams = zod.object({
+  "paymentIntentId": zod.uuid()
+})
+
+export const creditAdminLinkFlowReconciliationBodyReasonMin = 10;
+export const creditAdminLinkFlowReconciliationBodyReasonMax = 500;
+
+
+export const creditAdminLinkFlowReconciliationBodyReasonRegExp = new RegExp('^(\\s*\\S){10,}\\s*$');
+
+
+export const CreditAdminLinkFlowReconciliationBody = zod.object({
+  "reason": zod.string().min(creditAdminLinkFlowReconciliationBodyReasonMin).max(creditAdminLinkFlowReconciliationBodyReasonMax).regex(creditAdminLinkFlowReconciliationBodyReasonRegExp),
+  "confirmation": zod.enum(['CREDITER'])
+})
+
+export const creditAdminLinkFlowReconciliationResponseCreditMinorMax = 9007199254740991;
+
+export const creditAdminLinkFlowReconciliationResponseBalanceBeforeMinorMax = 9007199254740991;
+
+export const creditAdminLinkFlowReconciliationResponseBalanceAfterMinorMax = 9007199254740991;
+
+
+
+export const CreditAdminLinkFlowReconciliationResponse = zod.object({
+  "paymentIntentId": zod.uuid(),
+  "ledgerEntryId": zod.uuid(),
+  "creditMinor": zod.int().max(creditAdminLinkFlowReconciliationResponseCreditMinorMax),
+  "currency": zod.enum(['XOF', 'XAF']),
+  "balanceBeforeMinor": zod.int().max(creditAdminLinkFlowReconciliationResponseBalanceBeforeMinorMax),
+  "balanceAfterMinor": zod.int().max(creditAdminLinkFlowReconciliationResponseBalanceAfterMinorMax),
+  "duplicate": zod.boolean()
+})
+
+
+/**
  * Returns the persisted transaction endpoints, user, operators, references, amounts, fees, and status for an authorized administrator.
  * @summary Get a SendFlow transaction detail for administrators
  */

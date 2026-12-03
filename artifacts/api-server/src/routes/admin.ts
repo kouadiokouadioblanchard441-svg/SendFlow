@@ -19,6 +19,8 @@ import {
   GetAdminOverviewResponse,
   ListAdminTransactionsQueryParams,
   ListAdminTransactionsResponse,
+  ListAdminLinkFlowReconciliationQueryParams,
+  ListAdminLinkFlowReconciliationResponse,
   ListAdminUsersQueryParams,
   ListAdminUsersResponse,
   ListAdminUserDeveloperWebhooksQueryParams,
@@ -51,6 +53,7 @@ import {
   usersTable,
   walletsTable,
 } from "@workspace/db";
+import { listAdminLinkFlowReconciliation } from "../services/linkflow-payment-reconciliation";
 
 const router: IRouter = Router();
 
@@ -64,10 +67,10 @@ export type AdminPermission = "read" | "mutate";
 export function getAdminUserId(req: Request, permission: AdminPermission = "read") {
   const session = adminSessionContext(req);
   if (!session) return { userId: null, status: 401, error: "Administrator authentication required" };
-  // Keep mutation access narrow: catalogue/campaign operations plus explicit
-  // account block/unblock actions. Financial operations and account deletion
-  // remain outside this authorization scope.
-  if (!/^\/(?:operator-pricing|operator-pricing-rates|operators(?:\/[^/]+(?:\/logo\/[^/]+)?)?|payment-limits|email-campaigns(?:\/.*)?|identity-verifications(?:\/.*)?|users\/[^/]+\/(?:suspend|restore|monthly-incoming-limit))\/?$/.test(req.path)) {
+  // Keep mutation access narrow: catalogue/campaign operations, explicit
+  // account actions, and the single provider-confirmed LinkFlow credit route.
+  // Generic balance adjustments and refunds remain outside this scope.
+  if (!/^\/(?:operator-pricing|operator-pricing-rates|operators(?:\/[^/]+(?:\/logo\/[^/]+)?)?|payment-limits|email-campaigns(?:\/.*)?|identity-verifications(?:\/.*)?|users\/[^/]+\/(?:suspend|restore|monthly-incoming-limit)|linkflow-reconciliation\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/credit)\/?$/iu.test(req.path)) {
     return { userId: null, status: 403, error: "Administrator permission does not authorize this operation" };
   }
   if (permission === "mutate" && !session.canMutate) {
@@ -104,7 +107,7 @@ export function respondAdminAuthError(
 }
 
 const adminUserReadPath = /^\/(?:users(?:\/[^/]+)?|developer-webhooks)\/?$/;
-const adminTransactionReadPath = /^\/transactions(?:\/[^/]+)?\/?$/;
+const adminTransactionReadPath = /^\/(?:transactions(?:\/[^/]+)?|linkflow-reconciliation)\/?$/;
 
 export function respondAdminUserReadAuthError(req: Request, res: Response) {
   const session = adminSessionContext(req);
@@ -756,6 +759,37 @@ router.get("/transactions", async (req, res): Promise<void> => {
     res.json(response);
   } catch (error) {
     req.log.error({ err: error }, "Admin transaction list lookup failed");
+    res.status(503).json({ error: "Administrator storage unavailable" });
+  }
+});
+
+router.get("/linkflow-reconciliation", async (req, res): Promise<void> => {
+  const adminUserId = respondAdminTransactionReadAuthError(req, res);
+  if (!adminUserId) return;
+
+  const parsedQuery = ListAdminLinkFlowReconciliationQueryParams.safeParse({
+    page: req.query.page,
+    pageSize: req.query.pageSize,
+  });
+  if (!parsedQuery.success) {
+    res.status(400).json({ error: "Invalid reconciliation pagination" });
+    return;
+  }
+
+  try {
+    const response = ListAdminLinkFlowReconciliationResponse.parse(
+      await listAdminLinkFlowReconciliation(parsedQuery.data.page, parsedQuery.data.pageSize),
+    );
+    await recordAdminAudit({
+      adminUserId,
+      action: "view_linkflow_reconciliation",
+      resourceType: "payment_intent",
+      resourceId: "uncredited-linkflow-payments",
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(response);
+  } catch (error) {
+    req.log.error({ err: error }, "Admin LinkFlow reconciliation lookup failed");
     res.status(503).json({ error: "Administrator storage unavailable" });
   }
 });

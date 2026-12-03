@@ -75,6 +75,12 @@ After server-confirmed LinkFlow success, keep the success screen visible until t
 
 **How to apply:** Put all post-success navigation behind the success button, and ensure the merchant URL wins over the fixed SendFlow fallback.
 
+Pour les paiements LinkFlow non crédités en attente d’une décision administrateur, aucun remboursement ne doit être proposé, déclenché ou présenté comme effectué. Garder le paiement suivi jusqu’à sa résolution par crédit autorisé.
+
+**Why:** L’utilisateur a explicitement indiqué qu’il ne doit pas y avoir de remboursement.
+
+**How to apply:** Ne pas créer de chemin de remboursement pour ce rapprochement; si le crédit n’est pas autorisé ou possible, conserver l’état à rapprocher et l’audit sans mouvement financier.
+
 In the merchant’s transaction history, represent a LinkFlow payment as the net amount credited to the SendFlow wallet, show its fee separately, and make net plus fee equal the fixed amount paid by the payer. Show SendFlow as the destination.
 
 **Why:** LinkFlow fees are deducted from the payer’s fixed total; showing that gross total as the merchant’s deposit and adding the fee again would misstate both the credit and receipt total.

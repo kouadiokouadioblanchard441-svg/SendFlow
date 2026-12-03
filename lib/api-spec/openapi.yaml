@@ -4981,6 +4981,111 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/linkflow-reconciliation:
+    get:
+      operationId: listAdminLinkFlowReconciliation
+      tags: [admin]
+      summary: List confirmed LinkFlow payments awaiting wallet credit
+      security:
+        - sendFlowSession: []
+      parameters:
+        - $ref: "#/components/parameters/AdminPage"
+        - $ref: "#/components/parameters/AdminPageSize"
+      responses:
+        "200":
+          description: Paginated payments that have provider confirmation but no wallet credit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminLinkFlowReconciliationPage"
+        "400":
+          description: Invalid pagination.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Administrator authentication is required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Administrator read access is denied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Administrator access or storage is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+  /admin/linkflow-reconciliation/{paymentIntentId}/credit:
+    post:
+      operationId: creditAdminLinkFlowReconciliation
+      tags: [admin]
+      summary: Credit a provider-confirmed LinkFlow payment once
+      description: Records an audited administrator credit. Refunds are not supported.
+      security:
+        - sendFlowSession: []
+      parameters:
+        - name: paymentIntentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AdminLinkFlowReconciliationCreditRequest"
+      responses:
+        "200":
+          description: The payment was credited or an identical completed credit was returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminLinkFlowReconciliationCreditResult"
+        "400":
+          description: Invalid credit confirmation or reason.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "401":
+          description: Administrator authentication is required.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "403":
+          description: Administrator mutation access is denied.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "404":
+          description: Confirmed LinkFlow payment not found.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "409":
+          description: Payment evidence or wallet state does not allow credit.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+        "503":
+          description: Administrator access or storage is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
   /admin/transactions/{transactionId}:
     get:
       operationId: getAdminTransaction
@@ -7481,6 +7586,111 @@ components:
         total:
           type: integer
       required: [items, page, pageSize, total]
+    AdminLinkFlowReconciliationPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminLinkFlowReconciliationItem"
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        total:
+          type: integer
+      required: [items, page, pageSize, total]
+    AdminLinkFlowReconciliationItem:
+      type: object
+      properties:
+        paymentIntentId:
+          type: string
+          format: uuid
+        transactionId:
+          type: string
+          format: uuid
+        paymentLinkId:
+          type: string
+          format: uuid
+        merchantUserId:
+          type: string
+        merchantName:
+          type: string
+        paymentLinkName:
+          type: ["string", "null"]
+        reference:
+          type: string
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        feeMinor:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 9007199254740991
+        creditMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+        currency:
+          type: string
+          enum: [XOF, XAF]
+        providerCode:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        blocker:
+          type: string
+          enum:
+            [
+              merchant_inactive,
+              phone_unverified,
+              wallet_inactive,
+              link_limit_reached,
+              wallet_currency_mismatch,
+              wallet_missing,
+              review_required,
+            ]
+        accountStatus:
+          type: string
+          enum: [active, suspended, deleted]
+        phoneVerified:
+          type: boolean
+        walletStatus:
+          type: ["string", "null"]
+          enum: [active, locked, closed, null]
+        usageCount:
+          type: integer
+          minimum: 0
+        maximumUses:
+          type: ["integer", "null"]
+          minimum: 1
+      required:
+        [
+          paymentIntentId,
+          transactionId,
+          paymentLinkId,
+          merchantUserId,
+          merchantName,
+          paymentLinkName,
+          reference,
+          amountMinor,
+          feeMinor,
+          creditMinor,
+          currency,
+          providerCode,
+          createdAt,
+          blocker,
+          accountStatus,
+          phoneVerified,
+          walletStatus,
+          usageCount,
+          maximumUses,
+        ]
     AdminLoginActivityPage:
       type: object
       properties:
@@ -9084,6 +9294,54 @@ components:
           transactionSummary,
           financialTotals,
           monthlyIncomingPolicy,
+        ]
+    AdminLinkFlowReconciliationCreditRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          minLength: 10
+          maxLength: 500
+          pattern: '^(\s*\S){10,}\s*$'
+        confirmation:
+          type: string
+          enum: [CREDITER]
+      required: [reason, confirmation]
+    AdminLinkFlowReconciliationCreditResult:
+      type: object
+      properties:
+        paymentIntentId:
+          type: string
+          format: uuid
+        ledgerEntryId:
+          type: string
+          format: uuid
+        creditMinor:
+          type: integer
+          format: int64
+          maximum: 9007199254740991
+        currency:
+          type: string
+          enum: [XOF, XAF]
+        balanceBeforeMinor:
+          type: integer
+          format: int64
+          maximum: 9007199254740991
+        balanceAfterMinor:
+          type: integer
+          format: int64
+          maximum: 9007199254740991
+        duplicate:
+          type: boolean
+      required:
+        [
+          paymentIntentId,
+          ledgerEntryId,
+          creditMinor,
+          currency,
+          balanceBeforeMinor,
+          balanceAfterMinor,
+          duplicate,
         ]
     AdminWalletAdjustmentRequest:
       type: object

@@ -1855,6 +1855,96 @@ export interface AdminTransactionPage {
   total: number;
 }
 
+export type AdminLinkFlowReconciliationItemCurrency = typeof AdminLinkFlowReconciliationItemCurrency[keyof typeof AdminLinkFlowReconciliationItemCurrency];
+
+
+export const AdminLinkFlowReconciliationItemCurrency = {
+  XOF: 'XOF',
+  XAF: 'XAF',
+} as const;
+
+export type AdminLinkFlowReconciliationItemBlocker = typeof AdminLinkFlowReconciliationItemBlocker[keyof typeof AdminLinkFlowReconciliationItemBlocker];
+
+
+export const AdminLinkFlowReconciliationItemBlocker = {
+  merchant_inactive: 'merchant_inactive',
+  phone_unverified: 'phone_unverified',
+  wallet_inactive: 'wallet_inactive',
+  link_limit_reached: 'link_limit_reached',
+  wallet_currency_mismatch: 'wallet_currency_mismatch',
+  wallet_missing: 'wallet_missing',
+  review_required: 'review_required',
+} as const;
+
+export type AdminLinkFlowReconciliationItemAccountStatus = typeof AdminLinkFlowReconciliationItemAccountStatus[keyof typeof AdminLinkFlowReconciliationItemAccountStatus];
+
+
+export const AdminLinkFlowReconciliationItemAccountStatus = {
+  active: 'active',
+  suspended: 'suspended',
+  deleted: 'deleted',
+} as const;
+
+/**
+ * @nullable
+ */
+export type AdminLinkFlowReconciliationItemWalletStatus = typeof AdminLinkFlowReconciliationItemWalletStatus[keyof typeof AdminLinkFlowReconciliationItemWalletStatus] | null;
+
+
+export const AdminLinkFlowReconciliationItemWalletStatus = {
+  active: 'active',
+  locked: 'locked',
+  closed: 'closed',
+} as const;
+
+export interface AdminLinkFlowReconciliationItem {
+  paymentIntentId: string;
+  transactionId: string;
+  paymentLinkId: string;
+  merchantUserId: string;
+  merchantName: string;
+  /** @nullable */
+  paymentLinkName: string | null;
+  reference: string;
+  /**
+     * @minimum 1
+     * @maximum 9007199254740991
+     */
+  amountMinor: number;
+  /**
+     * @minimum 0
+     * @maximum 9007199254740991
+     */
+  feeMinor: number;
+  /**
+     * @minimum 1
+     * @maximum 9007199254740991
+     */
+  creditMinor: number;
+  currency: AdminLinkFlowReconciliationItemCurrency;
+  providerCode: string;
+  createdAt: string;
+  blocker: AdminLinkFlowReconciliationItemBlocker;
+  accountStatus: AdminLinkFlowReconciliationItemAccountStatus;
+  phoneVerified: boolean;
+  /** @nullable */
+  walletStatus: AdminLinkFlowReconciliationItemWalletStatus;
+  /** @minimum 0 */
+  usageCount: number;
+  /**
+     * @minimum 1
+     * @nullable
+     */
+  maximumUses: number | null;
+}
+
+export interface AdminLinkFlowReconciliationPage {
+  items: AdminLinkFlowReconciliationItem[];
+  page: number;
+  pageSize: number;
+  total: number;
+}
+
 export interface AdminLoginActivity {
   id: string;
   userId: string;
@@ -3130,6 +3220,44 @@ export interface AdminUserDetail {
   transactionSummary: AdminUserTransactionSummary;
   financialTotals: AdminUserFinancialTotals;
   monthlyIncomingPolicy: AdminUserMonthlyIncomingPolicy;
+}
+
+export type AdminLinkFlowReconciliationCreditRequestConfirmation = typeof AdminLinkFlowReconciliationCreditRequestConfirmation[keyof typeof AdminLinkFlowReconciliationCreditRequestConfirmation];
+
+
+export const AdminLinkFlowReconciliationCreditRequestConfirmation = {
+  CREDITER: 'CREDITER',
+} as const;
+
+export interface AdminLinkFlowReconciliationCreditRequest {
+  /**
+     * @minLength 10
+     * @maxLength 500
+     * @pattern ^(\s*\S){10,}\s*$
+     */
+  reason: string;
+  confirmation: AdminLinkFlowReconciliationCreditRequestConfirmation;
+}
+
+export type AdminLinkFlowReconciliationCreditResultCurrency = typeof AdminLinkFlowReconciliationCreditResultCurrency[keyof typeof AdminLinkFlowReconciliationCreditResultCurrency];
+
+
+export const AdminLinkFlowReconciliationCreditResultCurrency = {
+  XOF: 'XOF',
+  XAF: 'XAF',
+} as const;
+
+export interface AdminLinkFlowReconciliationCreditResult {
+  paymentIntentId: string;
+  ledgerEntryId: string;
+  /** @maximum 9007199254740991 */
+  creditMinor: number;
+  currency: AdminLinkFlowReconciliationCreditResultCurrency;
+  /** @maximum 9007199254740991 */
+  balanceBeforeMinor: number;
+  /** @maximum 9007199254740991 */
+  balanceAfterMinor: number;
+  duplicate: boolean;
 }
 
 export type AdminWalletAdjustmentRequestDirection = typeof AdminWalletAdjustmentRequestDirection[keyof typeof AdminWalletAdjustmentRequestDirection];
@@ -4624,4 +4752,17 @@ export const ListAdminTransactionsIntegrationMode = {
   direct: 'direct',
   hosted: 'hosted',
 } as const;
+
+export type ListAdminLinkFlowReconciliationParams = {
+/**
+ * @minimum 1
+ * @maximum 1000
+ */
+page?: AdminPageParameter;
+/**
+ * @minimum 1
+ * @maximum 50
+ */
+pageSize?: AdminPageSizeParameter;
+};
 
