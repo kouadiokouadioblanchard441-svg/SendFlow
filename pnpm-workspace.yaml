@@ -117,9 +117,10 @@ overrides:
   postcss-selector-parser: 7.1.6
   qs: 6.17.1
   http-proxy>follow-redirects: 1.16.2
-  rimraf>glob: 14.0.3
-  glob>minimatch: 11.0.3
-  minimatch@10.2.6: 11.0.3
+  rimraf>glob: 14.0.6
+  glob>minimatch: 11.0.8
+  minimatch@10.2.6: 11.0.8
+  tar: 8.0.2
   rollup>@rollup/rollup-android-arm-eabi: '-'
   rollup>@rollup/rollup-android-arm64: '-'
   rollup>@rollup/rollup-darwin-arm64: '-'

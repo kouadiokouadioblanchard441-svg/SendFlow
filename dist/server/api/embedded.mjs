@@ -32179,7 +32179,7 @@ var require_thread_stream = __commonJS({
 var require_transport = __commonJS({
   "../../node_modules/.pnpm/pino@9.14.0/node_modules/pino/lib/transport.js"(exports, module) {
     "use strict";
-    var { createRequire: createRequire3 } = __require("module");
+    var { createRequire: createRequire2 } = __require("module");
     var getCallers = require_caller();
     var { join, isAbsolute, sep } = __require("node:path");
     var sleep = require_atomic_sleep();
@@ -32290,7 +32290,7 @@ var require_transport = __commonJS({
         for (const filePath of callers) {
           try {
             const context2 = filePath === "node:repl" ? process.cwd() + sep : filePath;
-            fixTarget2 = createRequire3(context2).resolve(origin);
+            fixTarget2 = createRequire2(context2).resolve(origin);
             break;
           } catch (err) {
             continue;
@@ -230774,7 +230774,7 @@ var email_campaign_webhook_default = router22;
 // src/routes/identity-verification.ts
 var import_express28 = __toESM(require_express2(), 1);
 import { randomUUID as randomUUID7 } from "node:crypto";
-import { createRequire as createRequire2 } from "node:module";
+import { ZipArchive } from "archiver";
 
 // src/lib/identity-verification-storage.ts
 function getIdentityPrivateObjectPath(uploadId) {
@@ -253647,7 +253647,6 @@ function isIdentityUniqueConstraintViolation(error62) {
 // src/routes/identity-verification.ts
 var customerRouter = (0, import_express28.Router)();
 var adminRouter = (0, import_express28.Router)();
-var archiver = createRequire2(import.meta.url)("archiver");
 var MAX_IMAGE_BYTES = IDENTITY_IMAGE_MAX_BYTES;
 var MIN_IMAGE_BYTES = IDENTITY_IMAGE_MIN_BYTES;
 var UPLOAD_TICKET_TTL_MS = 15 * 60 * 1e3;
@@ -254455,7 +254454,7 @@ adminRouter.get("/identity-verifications/:requestId/export", async (req, res) =>
     });
     res.setHeader("Content-Type", "application/zip");
     res.setHeader("Content-Disposition", `attachment; filename="sendflow-identity-${result.request.id}.zip"`);
-    const archive = archiver("zip", { zlib: { level: 6 } });
+    const archive = new ZipArchive({ zlib: { level: 6 } });
     archive.on("error", (error62) => {
       req.log.error({ failure: "identity-archive", requestId: requestId.data }, "Identity verification archive failed");
       if (!res.destroyed) res.destroy();

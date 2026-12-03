@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { createRequire } from "node:module";
 import express, { Router, type IRouter, type Request, type RequestHandler, type Response } from "express";
+import { ZipArchive } from "archiver";
 import { z } from "zod";
 import {
   and,
@@ -51,15 +51,6 @@ import { respondAdminAuthError } from "./admin";
 
 const customerRouter: IRouter = Router();
 const adminRouter: IRouter = Router();
-const archiver = createRequire(import.meta.url)("archiver") as (
-  format: "zip",
-  options: { zlib: { level: number } },
-) => {
-  on(event: "error", listener: (error: Error) => void): void;
-  pipe(destination: Response): void;
-  append(data: string | Buffer, options: { name: string }): void;
-  finalize(): Promise<void>;
-};
 const MAX_IMAGE_BYTES = IDENTITY_IMAGE_MAX_BYTES;
 const MIN_IMAGE_BYTES = IDENTITY_IMAGE_MIN_BYTES;
 const UPLOAD_TICKET_TTL_MS = 15 * 60 * 1000;
@@ -1018,7 +1009,7 @@ adminRouter.get("/identity-verifications/:requestId/export", async (req, res): P
     });
     res.setHeader("Content-Type", "application/zip");
     res.setHeader("Content-Disposition", `attachment; filename="sendflow-identity-${result.request.id}.zip"`);
-    const archive = archiver("zip", { zlib: { level: 6 } });
+    const archive = new ZipArchive({ zlib: { level: 6 } });
     archive.on("error", (error: Error) => {
       req.log.error({ failure: "identity-archive", requestId: requestId.data }, "Identity verification archive failed");
       if (!res.destroyed) res.destroy();

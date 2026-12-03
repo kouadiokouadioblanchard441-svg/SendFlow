@@ -15,10 +15,10 @@ personnelles ni écriture. Les résultats actuels et les limites sont détaillé
 | Priorité | Constat | Statut |
 |---|---|---|
 | Moyenne | Un dépassement concurrent des réservations payout est bloqué par la base, mais renvoyé au marchand comme une indisponibilité (503) | Corrigé et testé isolément |
-| Moyenne | Un paiement LinkFlow encaissé peut rester « incertain » sans crédit si le compte bénéficiaire devient inactif ou non vérifié entre la demande et la confirmation | Confirmé par lecture de code ; procédure de rapprochement à vérifier |
+| Moyenne | Un paiement LinkFlow encaissé peut rester « incertain » sans crédit si le compte bénéficiaire devient inactif ou non vérifié entre la demande et la confirmation | File administrateur et crédit idempotent corrigés; alertes proactives et preuves fournisseur à valider |
 | Moyenne | La vérification d’un versement accepte une réponse fournisseur sans devise ni téléphone | Corrigé et testé isolément |
 | Faible | Un versement confirmé par le fournisseur reste « processing » sans alerte si le solde ne couvre plus le débit | Corrigé et testé isolément ; migration de contrainte à appliquer avant déploiement |
-| Faible | Dépendances vulnérables : `tar`, `glob`, `minimatch` | Outillage Capacitor (dev) ; `minimatch` via `archiver` côté serveur, motifs non contrôlés par l’utilisateur |
+| Faible | Dépendances vulnérables : `tar`, `glob`, `minimatch` | Corrigé; audit de dépendances final sans vulnérabilité |
 | Info | 7 alertes SAST « critiques » d’injection SQL, 2 moyennes, 1 alerte de confidentialité | Faux positifs (détails §5) |
 
 Aucune vulnérabilité critique ou élevée exploitable n’a été démontrée.
@@ -111,12 +111,18 @@ La contrainte SQL autorise ce code d’alerte via la migration additive
 Supabase et doit être appliquée après validation de la cible, avant le déploiement du code.
 
 ### F2 — Dépendances
+Versions signalées lors de l’audit initial :
 - `tar@7.5.22`, `glob@14.0.3`, `minimatch@11.0.3` via `@capacitor/cli` (dépendance de
   développement de `artifacts/sendflow`) : pas exécutés en production.
 - `minimatch@11.0.3` via `archiver → readdir-glob` dans l’API : utilisé seulement pour
   générer des archives ZIP d’identité, sans motif fourni par l’utilisateur.
-**Correction** : mettre à jour vers `minimatch` 11.0.8, `glob` 14.0.6 et `tar` 7.5.24 (ou 8.x)
-via override pnpm, puis relancer les builds.
+**Correction appliquée** : overrides pnpm vers `minimatch` 11.0.8, `glob` 14.0.6 et
+`tar` 8.0.2. L’audit final rapporte zéro vulnérabilité de dépendance. La version 7.5.24
+de `tar` laissait encore des avis élevés ouverts; le passage à 8.0.2 a donc été conservé
+après vérification de l’outil d’extraction utilisé par Capacitor.
+L’export ZIP d’identité utilise maintenant l’API ESM `ZipArchive` compatible avec
+`archiver` 8.0.0. Typecheck, build API, build Capacitor, extraction d’archive Capacitor,
+tests d’identité et test smoke ZIP passent.
 
 ### Faux positifs SAST et confidentialité
 - `scripts/developer-integrations-migration.mjs` l. 237–273 : `migrationSql` est une constante
@@ -138,10 +144,11 @@ via override pnpm, puis relancer les builds.
 | `test:sensitive-data-crypto` | 17/17 |
 | `test:log-safety` | 3/3 |
 | `test:wallet-integrity` | 3/3 |
-| `test:finance:isolated` (PostgreSQL jetable, socket privé) | 43/43 |
+| `test:finance:isolated` (PostgreSQL jetable, socket privé) | 45/45 |
 | `test:payment-links:isolated` | 14/14 |
+| `test:identity-verification` | 13/13 |
 | `test:payment-structures` | 27/27 |
-| `test:routes:isolated` | 276/277, 1 ignoré (distribution Plesk absente) |
+| `test:routes:isolated` | 279/280, 1 ignoré (distribution Plesk absente) |
 | Audit de dépendances, SAST, analyse de confidentialité | voir §5 |
 
 ## 7. Points non vérifiés
@@ -160,7 +167,7 @@ via override pnpm, puis relancer les builds.
    migration payout ciblée à Supabase après confirmation explicite de la base cible.
 2. M2 — crédit administrateur LinkFlow implémenté et testé en PostgreSQL isolé; alerte proactive
    et vérification avec les réponses réelles des fournisseurs restent à valider séparément.
-3. F2 — mise à jour des dépendances.
+3. F2 — corrigé; l’audit de dépendances final ne signale plus de vulnérabilité.
 4. Rejouer les contrôles de schéma en lecture seule sur la base réelle.
 
 ## 9. Vérification après restauration de Supabase
@@ -256,7 +263,8 @@ d’absence de faille. M2 dispose maintenant d’un rapprochement administrateur
 crédit idempotent, sans remboursement; l’alerte proactive et la validation fournisseur
 réelle restent hors de ce changement. Les permissions SQL excessives restent à corriger;
 M1 et M3 sont corrigés dans le code, tandis que F1 nécessite encore l’application de
-sa migration ciblée à Supabase. Les mises à jour de dépendances restent aussi proposées.
+sa migration ciblée à Supabase. F2 est corrigé dans le code et le package Plesk a été
+reconstruit; aucune publication en production n’a été effectuée.
 Les paiements réels, SMS, connexions client réelles, production Plesk, réponses fournisseurs,
 exposition RPC complète et audit exhaustif du schéma réel n’ont pas été validés ici.
 Aucun droit SQL, compte, solde ni paramètre TLS n’a été modifié; le code applicatif de M2
